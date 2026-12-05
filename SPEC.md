@@ -21,7 +21,7 @@ Over 14 days of real agent sessions, Bash output took about 27% of all input tok
 ## Hard constraints
 
 - Node >= 20, ESM (`.mjs`), **zero npm dependencies**, nothing installed from the network.
-- Tests use `node --test`; run them with `node --test test/`.
+- Tests use `node --test`; run them with `node --test test/*.test.mjs`.
 - Work only inside the repository. Do not read or write anything outside it, except temp dirs your tests create under `os.tmpdir()`.
 - `fixtures/corpus-dev.jsonl` holds real agent-session data and is not published. It is gitignored: never commit it, and never copy its contents into committed test fixtures verbatim (write synthetic fixtures modelled on what you see).
 - Commit your work in small commits.

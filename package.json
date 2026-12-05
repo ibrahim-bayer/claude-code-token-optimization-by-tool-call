@@ -21,8 +21,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/",
-    "prepublishOnly": "node --test test/"
+    "test": "node --test test/*.test.mjs",
+    "prepublishOnly": "node --test test/*.test.mjs"
   },
   "engines": {
     "node": ">=20"

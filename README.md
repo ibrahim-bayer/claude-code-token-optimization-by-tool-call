@@ -24,7 +24,7 @@ npm install -g claude-code-token-optimization-by-tool-call   # run-tool, run-too
 npm install claude-code-token-optimization-by-tool-call      # as a library (see Library)
 ```
 
-Or from source: `git clone https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call.git && cd claude-code-token-optimization-by-tool-call && node --test test/`.
+Or from source: `git clone https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call.git && cd claude-code-token-optimization-by-tool-call && npm test`.
 
 **Claude Code hook (recommended).** The hook rewrites the agent's own Bash calls, so you need no new tool and no prompt changes. Add this to `~/.claude/settings.json` or the project's `.claude/settings.json`:
 
@@ -343,7 +343,7 @@ The parsers are tap, jest-vitest, playwright, tsc, eslint, nextjs-build, python,
 ## Development
 
 ```
-node --test test/          # unit, fixture, exec, mcp and cli tests
+node --test test/*.test.mjs  # unit, fixture, exec, mcp and cli tests
 node scripts/replay.mjs    # recall/budget metrics over fixtures/corpus-dev.jsonl (gitignored)
 node scripts/replay.mjs --show <id>   # print one record's extract
 ```
