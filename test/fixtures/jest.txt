@@ -1,0 +1,32 @@
+@@NOISE 40 PASS src/catalog/item-{i}.test.ts@@
+FAIL src/cart/discount.test.ts
+  ● Cart › applies the percentage discount before tax
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 90
+    Received: 100
+
+      21 |     const cart = makeCart([{ sku: 'A1', price: 100 }]);
+      22 |     cart.applyDiscount({ percent: 10 });
+    > 23 |     expect(cart.total()).toBe(90);
+         |                          ^
+      24 |   });
+
+      at Object.toBe (src/cart/discount.test.ts:23:26)
+      at Promise.then.completed (node_modules/jest-circus/build/utils.js:298:28)
+      at new Promise (<anonymous>)
+      at callAsyncCircusFn (node_modules/jest-circus/build/utils.js:231:10)
+
+  console.log
+    cart debug: recalculating totals for session s-{i}
+
+      at Cart.recalc (src/cart/cart.ts:88:13)
+
+@@NOISE 40 PASS src/orders/order-{i}.test.ts@@
+
+Test Suites: 1 failed, 80 passed, 81 total
+Tests:       1 failed, 412 passed, 413 total
+Snapshots:   0 total
+Time:        14.2 s
+Ran all test suites.

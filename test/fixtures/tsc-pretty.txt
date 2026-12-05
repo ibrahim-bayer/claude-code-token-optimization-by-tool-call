@@ -1,0 +1,15 @@
+@@NOISE 70 [build] compiling module {i} of 140@@
+src/cart/total.ts:14:7 - error TS2322: Type 'string' is not assignable to type 'number'.
+
+14   const total: number = formatPrice(sum);
+         ~~~~~
+
+src/cart/total.ts:31:18 - error TS2345: Argument of type 'Widget | undefined' is not assignable to parameter of type 'Widget'.
+
+31   return priceOf(lookupWidget(id));
+                    ~~~~~~~~~~~~~~~~
+
+@@NOISE 70 [build] emitting declaration {i}@@
+
+Found 2 errors in the same file, starting at: src/cart/total.ts:14
+

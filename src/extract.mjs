@@ -1,0 +1,260 @@
+// extract(text, opts) -> string. Pure: no I/O.
+//
+// Success (exit 0): `0`, or `0` plus a warnings section when showWarning.
+// Failure: a header line, then either the whole (short) output or a set of
+// `L<a>-L<b>:` blocks chosen by parser, within budgetChars.
+import { toLines, cutLine } from './clean.mjs';
+import { pickParser, generic, npmPnpm } from './parsers/index.mjs';
+import { renderBlocks, collapseConsecutive, droppedLine, mergeRanges } from './format.mjs';
+import { extractWarnings, isWarning } from './warnings.mjs';
+
+export const DEFAULT_BUDGET = 6000;
+export const SHORT_MAX_LINES = 60;
+export const TAIL_LINES = 15;
+export const TAIL_MAX_CHARS = 1500;
+const TRAILER_RESERVE = 110;
+const MAX_FAILED_TRIES = 40;
+const MIN_USEFUL = 40;
+// Share of the budget that context fill (step 5) may use.
+export const CONTEXT_FILL = 1;
+
+// A short failure returns its whole output, so a log reference would only add
+// ~100 chars to most failures: the header is then just the exit code.
+// The long-failure log path stays absolute: a reader's file tool needs it as is.
+export function header({ exitCode, profile, lines, logPath, timedOut }) {
+  if (profile === 'short') return `exit=${exitCode}${timedOut ? ' timeout' : ''}`;
+  return `exit=${exitCode} profile=${profile} lines=${lines} log=${logPath}${timedOut ? ' timeout' : ''}`;
+}
+
+// Last 15 non-empty lines, at most ~1500 chars (trimmed from the front).
+export function tailBlock(lines, maxLines = TAIL_LINES, maxChars = TAIL_MAX_CHARS) {
+  let end = lines.length - 1;
+  while (end >= 0 && lines[end].trim() === '') end--;
+  if (end < 0) return null;
+  let start = end;
+  let count = 0;
+  let chars = 0;
+  for (let i = end; i >= 0; i--) {
+    if (lines[i].trim() === '') continue;
+    const len = cutLine(lines[i]).length + 1;
+    if (count > 0 && chars + len > maxChars) break;
+    chars += len;
+    count++;
+    start = i;
+    if (count >= maxLines) break;
+  }
+  return { start, end, priority: 3, tail: true };
+}
+
+export const HEAD_LINES = 10;
+export const HEAD_MAX_CHARS = 1000;
+
+// First 10 non-empty lines (~1000 chars): what ran and the first thing it said.
+export function headBlock(lines, maxLines = HEAD_LINES, maxChars = HEAD_MAX_CHARS) {
+  let count = 0;
+  let chars = 0;
+  let end = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() === '') continue;
+    const len = cutLine(lines[i]).length + 1;
+    if (count > 0 && chars + len > maxChars) break;
+    chars += len;
+    count++;
+    end = i;
+    if (count >= maxLines) break;
+  }
+  return end < 0 ? null : { start: 0, end, priority: 0, head: true };
+}
+
+function covered(b, selected) {
+  // true when every line of b is inside some selected block
+  outer: for (let i = b.start; i <= b.end; i++) {
+    for (const s of selected) if (i >= s.start && i <= s.end) continue outer;
+    return false;
+  }
+  return true;
+}
+
+function renderWithin(lines, selected, budget) {
+  const body = renderBlocks(lines, selected);
+  return body.length <= budget ? body : null;
+}
+
+/**
+ * Choose and render blocks for a long failure output. Returns { profile, body }.
+ */
+export function longBody(lines, { command = '', budgetChars = DEFAULT_BUDGET } = {}) {
+  const { winner } = pickParser(lines, command);
+  const profile = winner ? winner.name : 'generic';
+  const fillBudget = Math.max(0, budgetChars - TRAILER_RESERVE);
+
+  const selected = [];
+  const tail = tailBlock(lines);
+  if (tail) {
+    // the tail is always included; shrink it from the front if the budget is tiny
+    let t = { ...tail };
+    while (t.start < t.end && renderBlocks(lines, [t]).length > fillBudget) t.start++;
+    selected.push(t);
+  }
+
+  let parserCands = [];
+  if (winner) {
+    parserCands = winner.blocks(lines).map((b) => ({ ...b }));
+    if (winner !== npmPnpm && npmPnpm.detect(lines) >= 0.5) parserCands.push(...npmPnpm.blocks(lines));
+    parserCands.sort((a, b) => b.priority - a.priority || a.start - b.start);
+  }
+  const genericCands = generic.blocks(lines);
+
+  const dropped = [];
+  let failures = 0;
+  let current = renderBlocks(lines, selected);
+  const tryAdd = (cand) => {
+    if (covered(cand, selected)) return;
+    if (cand.hit !== undefined && covered({ start: cand.hit, end: cand.hit }, selected)) return;
+    if (failures >= MAX_FAILED_TRIES || fillBudget - current.length < MIN_USEFUL) {
+      dropped.push(cand);
+      return;
+    }
+    const whole = renderWithin(lines, [...selected, cand], fillBudget);
+    if (whole !== null) {
+      selected.push(cand);
+      current = whole;
+      return;
+    }
+    // largest prefix of the block that fits
+    let lo = cand.start;
+    let hi = cand.end - 1;
+    let best = -1;
+    let bestBody = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const body = renderWithin(lines, [...selected, { ...cand, end: mid }], fillBudget);
+      if (body !== null) {
+        best = mid;
+        bestBody = body;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    if (best >= cand.start && bestBody !== current) {
+      selected.push({ ...cand, end: best });
+      current = bestBody;
+      dropped.push({ ...cand, start: best + 1 });
+    } else {
+      dropped.push(cand);
+    }
+    failures++;
+  };
+
+  for (const c of parserCands) tryAdd(c);
+  for (const c of genericCands) tryAdd(c);
+  // 4-5. leftover budget: context. First the head of the output, then the
+  // gaps between chosen blocks, smallest first. Context never brings back
+  // warning lines or lines the parser calls noise (they were skipped on purpose).
+  const ctxCap = Math.min(fillBudget, Math.round(budgetChars * CONTEXT_FILL));
+  const isNoise = (l) => isWarning(l) || (winner?.noise ? winner.noise(l) : false);
+  const runsOf = (r) => {
+    const out = [];
+    let start = -1;
+    for (let i = r.start; i <= r.end + 1; i++) {
+      const ok = i <= r.end && !isNoise(lines[i]);
+      if (ok && start < 0) start = i;
+      else if (!ok && start >= 0) {
+        out.push({ start, end: i - 1 });
+        start = -1;
+      }
+    }
+    // a run of blank lines only would render as an empty `L<a>-L<b>:` block
+    return out.filter((r) => lines.slice(r.start, r.end + 1).some((l) => l.trim()));
+  };
+  let tries = 0;
+  const addContext = (r) => {
+    if (ctxCap - current.length < MIN_USEFUL || tries > MAX_FAILED_TRIES || covered(r, selected)) return;
+    const body = renderWithin(lines, [...selected, r], ctxCap);
+    if (body !== null) {
+      selected.push(r);
+      current = body;
+    } else tries++;
+  };
+  const head = headBlock(lines);
+  if (head) for (const r of runsOf(head)) addContext(r);
+  if (current.length < ctxCap) {
+    const ranges = mergeRanges(selected);
+    const gaps = [];
+    for (let k = 0; k < ranges.length; k++) {
+      const from = k === 0 ? 0 : ranges[k - 1].end + 1;
+      if (ranges[k].start > from) gaps.push({ start: from, end: ranges[k].start - 1 });
+    }
+    const last = ranges[ranges.length - 1];
+    if (last && last.end < lines.length - 1) gaps.push({ start: last.end + 1, end: lines.length - 1 });
+    const runs = gaps.flatMap(runsOf).sort((x, y) => x.end - x.start - (y.end - y.start) || x.start - y.start);
+    for (const r of runs) addContext(r);
+  }
+
+  const stillDropped = dropped.filter((d) => !covered(d, selected)).sort((a, b) => a.start - b.start);
+  let body = current;
+  if (stillDropped.length) body += (body ? '\n\n' : '') + droppedLine(stillDropped);
+  if (body.length > budgetChars) body = body.slice(0, Math.max(0, budgetChars - 1)) + '…';
+  return { profile, body };
+}
+
+export function extract(text, opts = {}) {
+  const { exitCode = 1, command = '', logPath = '', budgetChars = DEFAULT_BUDGET, timedOut = false, showWarning = false, explainSuccess = false } = opts;
+  if (exitCode === 0 && !timedOut) {
+    const ok = explainSuccess ? successLine(text, logPath) : '0';
+    if (!showWarning) return ok;
+    const w = extractWarnings(text, { budgetChars, logPath });
+    return w ? `${ok}\n${w}` : ok;
+  }
+  const lines = toLines(text);
+  const n = lines.length;
+  if (isBinary(text)) {
+    const h = header({ exitCode, profile: 'binary', lines: n, logPath, timedOut });
+    return `${h}\n[binary output: ${text.length} chars, not shown; see log]`;
+  }
+  if (n <= SHORT_MAX_LINES) {
+    const body = collapseConsecutive(lines).join('\n');
+    if (body.length <= budgetChars) {
+      const h = header({ exitCode, profile: 'short', lines: n, logPath, timedOut });
+      return body ? `${h}\n${body}` : h;
+    }
+  }
+  // On failure, showWarning appends the warnings section; its share comes out of the budget.
+  let warn = '';
+  if (showWarning) {
+    warn = extractWarnings(text, { budgetChars: Math.round(budgetChars * FAIL_WARN_SHARE), logPath });
+  }
+  const bodyBudget = warn ? budgetChars - warn.length - 2 : budgetChars;
+  const { profile, body } = longBody(lines, { command, budgetChars: bodyBudget });
+  const h = header({ exitCode, profile, lines: n, logPath, timedOut });
+  const full = [body, warn].filter(Boolean).join('\n\n');
+  return full ? `${h}\n${full}` : h;
+}
+
+const FAIL_WARN_SHARE = 0.25;
+
+// An agent that did not call run itself (the hook rewrote its command) reads a
+// bare `0` as the command's own output and goes looking for the real one: say
+// what happened, in one line.
+export function successLine(text, logPath) {
+  const n = text ? toLines(text).filter((l) => l.trim()).length : 0;
+  if (!n) return '0 (exit 0, no output)';
+  return `0 (exit 0; ${n} line${n === 1 ? '' : 's'} of output hidden by run-tool; log=${logPath})`;
+}
+
+// Binary output (a NUL byte, or many U+FFFD from invalid UTF-8) is noise to a reader.
+const BINARY_SAMPLE = 65536;
+const BINARY_REPLACEMENT_SHARE = 0.1;
+export function isBinary(text) {
+  const s = text.slice(0, BINARY_SAMPLE);
+  if (!s) return false;
+  if (s.includes('\u0000')) return true;
+  let bad = 0;
+  for (const ch of s) if (ch === '�') bad++;
+  return bad / s.length > BINARY_REPLACEMENT_SHARE;
+}
+
+// Body of an extract (everything after the header line).
+export function bodyOf(out) {
+  const i = out.indexOf('\n');
+  return i === -1 ? '' : out.slice(i + 1);
+}

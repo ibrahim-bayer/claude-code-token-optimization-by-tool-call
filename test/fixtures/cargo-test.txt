@@ -1,0 +1,19 @@
+@@NOISE 60 test catalog::tests::lists_widget_{i} ... ok@@
+test cart::tests::total_with_tax ... FAILED
+
+failures:
+
+---- cart::tests::total_with_tax stdout ----
+thread 'cart::tests::total_with_tax' panicked at src/cart.rs:88:9:
+assertion `left == right` failed
+  left: 100
+ right: 120
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    cart::tests::total_with_tax
+
+test result: FAILED. 60 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `--lib`

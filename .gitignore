@@ -1,0 +1,4 @@
+fixtures/corpus-dev.jsonl
+node_modules/
+*.log
+.scratch/

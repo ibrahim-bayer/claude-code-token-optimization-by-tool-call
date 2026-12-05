@@ -1,0 +1,40 @@
+TAP version 13
+# Subtest: parses an empty basket
+ok 1 - parses an empty basket
+  ---
+  duration_ms: 1.204
+  ...
+@@NOISE 60 # Subtest: basket rule {i} keeps prices stable\nok {n} - basket rule {i} keeps prices stable\n  ---\n  duration_ms: 0.{i}31\n  ...@@
+# Subtest: computes the order total with tax
+not ok 62 - computes the order total with tax
+  ---
+  duration_ms: 3.51
+  location: '/work/widget-shop/test/total.test.mjs:44:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+
+    41 !== 42
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 42
+  actual: 41
+  operator: 'strictEqual'
+  stack: |-
+    computeTotal (file:///work/widget-shop/src/total.mjs:12:9)
+    TestContext.<anonymous> (file:///work/widget-shop/test/total.test.mjs:46:5)
+    Test.runInAsyncScope (node:async_hooks:206:9)
+    Test.run (node:internal/test_runner/test:796:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:526:18)
+  ...
+@@NOISE 120 # Subtest: shipping rule {i} applies\nok {n} - shipping rule {i} applies\n  ---\n  duration_ms: 0.{i}7\n  ...@@
+1..92
+# tests 92
+# suites 0
+# pass 91
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 812.4

@@ -1,0 +1,12 @@
+@@NOISE 70 INFO:migrate:applying migration 00{i}_widgets@@
+Traceback (most recent call last):
+  File "/work/widget-shop/manage.py", line 22, in <module>
+    main()
+  File "/work/widget-shop/manage.py", line 18, in main
+    run_migrations(settings.DATABASE_URL)
+  File "/usr/lib/python3.12/site-packages/migrator/core.py", line 140, in run_migrations
+    conn = connect(url)
+  File "/work/widget-shop/db/connect.py", line 9, in connect
+    raise ConnectionRefusedError(f"cannot reach {host}:{port}")
+ConnectionRefusedError: cannot reach db.internal:5432
+@@NOISE 20 INFO:shutdown:closing pool {i}@@

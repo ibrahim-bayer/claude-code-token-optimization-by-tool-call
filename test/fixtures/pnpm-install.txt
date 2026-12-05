@@ -1,0 +1,10 @@
+Scope: all 7 workspace projects
+@@NOISE 70 Progress: resolved {n}0, reused {i}0, downloaded {i}, added 0@@
+ ERR_PNPM_FETCH_404  GET https://registry.example.test/@widget%2Fmissing-sdk: Not Found - 404
+
+This error happened while installing a direct dependency of /work/widget-shop/packages/web
+
+@widget/missing-sdk is not in the npm registry, or you have no permission to fetch it.
+
+No authorization header was set for the request.
+@@NOISE 10 Progress: resolved 9{i}0, reused 9{i}0, downloaded 0, added 0@@

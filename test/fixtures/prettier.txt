@@ -1,0 +1,6 @@
+@@NOISE 20 > widget-shop@1.0.0 format:check step {i}@@
+Checking formatting...
+[warn] src/cart/total.ts
+[warn] src/orders/row.tsx
+@@NOISE 50 [debug] skipped ignored path vendor/lib-{i}.js@@
+[warn] Code style issues found in 2 files. Run Prettier with --write to fix.

@@ -1,0 +1,40 @@
+
+ RUN  v3.2.0 /work/widget-shop/web
+
+@@NOISE 40  ✓ src/components/Widget{i}.test.tsx (4 tests) {i}ms@@
+stderr | src/app/checkout/page.test.tsx > Checkout page > renders the summary
+Warning: An error occurred during hydration. The server HTML was replaced with client content in <div>.
+    at div
+    at CheckoutSummary (/work/widget-shop/web/src/app/checkout/summary.tsx:12:3)
+@@NOISE 40  ✓ src/lib/format{i}.test.ts (2 tests) {i}ms@@
+ ❯ src/app/checkout/page.test.tsx (3 tests | 1 failed) 88ms
+   ✓ Checkout page > renders the summary 31ms
+   × Checkout page > shows the grand total including shipping 12ms
+     → expected '€10.00' to be '€14.50' // Object.is equality
+   ✓ Checkout page > disables pay while loading 9ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/app/checkout/page.test.tsx > Checkout page > shows the grand total including shipping
+AssertionError: expected '€10.00' to be '€14.50' // Object.is equality
+
+- Expected
++ Received
+
+- €14.50
++ €10.00
+
+ ❯ src/app/checkout/page.test.tsx:41:52
+     39|     render(<CheckoutPage cart={cart} />);
+     40|     const total = await screen.findByTestId('grand-total');
+     41|     expect(total.textContent).toBe('€14.50');
+       |                                ^
+     42|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed | 80 passed (81)
+      Tests  1 failed | 242 passed (243)
+   Start at  10:12:01
+   Duration  9.31s (transform 1.2s, setup 0ms, collect 4.1s, tests 3.3s)
+

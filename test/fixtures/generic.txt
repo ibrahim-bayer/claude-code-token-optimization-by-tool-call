@@ -1,0 +1,7 @@
+starting widget-sync v2.3.1
+@@NOISE 50 [sync] batch {i}: 0 errors, 25 records written@@
+[sync] batch 51: upstream returned 503, retrying in 2s
+[sync] fatal: could not reach inventory service at http://inventory.internal:8080 (ECONNREFUSED)
+[sync] giving up after 3 attempts
+@@NOISE 40 [cleanup] released lock {i}, no errors@@
+widget-sync exited with code 1

@@ -1,0 +1,321 @@
+// Claude Code PreToolUse hook: route executor Bash commands (tests, builds,
+// installs, lint, git writes) through run, so a success costs `0` in context.
+//
+// decide(event, opts) -> null (leave the command alone) or the hook output object.
+// Pure apart from the rule loader passed in opts.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// Claude Code checks permissions against the rewritten command, so a user's
+// `Bash(npm test:*)` rule no longer matches once the command is wrapped. The
+// hook therefore wraps only what the user's own rules already allow (and
+// says `allow` for it), or everything when the mode skips permission checks.
+const BYPASS_MODES = new Set(['bypassPermissions']);
+const NEVER_MODES = new Set(['plan']);
+
+// Programs whose output is the data the agent asked for: never wrapped, even
+// as one segment of a pipeline (`npm test | tail` already filters).
+const READ_PROGRAMS = new Set([
+  'cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed', 'awk', 'gawk',
+  'jq', 'yq', 'wc', 'sort', 'uniq', 'cut', 'tr', 'column', 'ls', 'tree', 'find', 'fd', 'stat', 'file', 'diff',
+  'cmp', 'xxd', 'od', 'hexdump', 'strings', 'tee', 'nl', 'bat', 'readlink', 'realpath', 'which', 'type',
+]);
+const GIT_WRITE = new Set([
+  'commit', 'push', 'fetch', 'pull', 'rebase', 'merge', 'cherry-pick', 'revert', 'reset', 'checkout', 'switch',
+  'restore', 'add', 'rm', 'mv', 'stash', 'worktree', 'clone', 'tag', 'am', 'apply', 'gc', 'submodule',
+]);
+// Package-manager subcommands that print data rather than run work.
+const PM_READ = new Set([
+  'list', 'ls', 'll', 'why', 'view', 'info', 'show', 'outdated', 'audit', 'config', 'bin', 'root', 'store',
+  'licenses', 'explain', 'search', 'pack', 'help', 'prefix', 'whoami', 'ping', 'doctor', '--version', '-v',
+]);
+const TOOLS = new Set([
+  'jest', 'vitest', 'mocha', 'ava', 'tap', 'playwright', 'cypress', 'tsc', 'vue-tsc', 'eslint', 'prettier',
+  'biome', 'oxlint', 'stylelint', 'next', 'nest', 'vite', 'webpack', 'rollup', 'esbuild', 'tsup', 'turbo',
+  'nx', 'lerna', 'make', 'cmake', 'ninja', 'mvn', 'gradle', './gradlew', './mvnw', 'ant', 'pytest', 'tox',
+  'nox', 'mypy', 'pyright', 'ruff', 'black', 'flake8', 'pylint', 'isort', 'golangci-lint', 'rspec', 'rake',
+  'phpunit', 'composer', 'bundle', 'dotnet', 'swift', 'xcodebuild', 'flutter', 'mix', 'sbt', 'bazel',
+]);
+const PIP_LIKE = new Set(['pip', 'pip3']);
+const PY_MODULES = new Set(['pytest', 'unittest', 'pip', 'build', 'mypy', 'ruff', 'black', 'flake8', 'pylint', 'isort', 'tox', 'compileall']);
+
+/**
+ * Split a shell command into segments on && || ; | & and newlines outside
+ * quotes. Returns [{ text, op }] where op is the operator that ends the
+ * segment ('' for the last). Returns null for input it will not reason about
+ * (heredocs, unbalanced quotes).
+ */
+export function splitSegments(cmd) {
+  if (/<<-?\s*['"]?\w/.test(cmd)) return null;
+  const segs = [];
+  let cur = '';
+  let q = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (q) {
+      cur += c;
+      if (c === '\\' && q === '"' && i + 1 < cmd.length) cur += cmd[++i];
+      else if (c === q) q = null;
+      continue;
+    }
+    if (c === '\\' && i + 1 < cmd.length) {
+      cur += c + cmd[++i];
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      q = c;
+      cur += c;
+      continue;
+    }
+    const two = cmd.slice(i, i + 2);
+    let op = null;
+    if (two === '&&' || two === '||') op = two;
+    else if (c === '|' && cmd[i + 1] === '&') op = '|&';
+    else if (c === '&' && (cmd[i + 1] === '>' || cmd[i - 1] === '>' || cmd[i - 1] === '<')) op = null;
+    else if (c === ';' || c === '|' || c === '&' || c === '\n') op = c;
+    if (op) {
+      segs.push({ text: cur.trim(), op });
+      cur = '';
+      i += op.length - 1;
+      continue;
+    }
+    cur += c;
+  }
+  if (q) return null;
+  segs.push({ text: cur.trim(), op: '' });
+  return segs.filter((s, k) => s.text || k < segs.length - 1);
+}
+
+// Words of a segment, quote-aware enough to find the program and subcommand.
+function words(seg) {
+  const out = [];
+  const re = /'[^']*'|"(?:\\.|[^"\\])*"|\S+/g;
+  let m;
+  while ((m = re.exec(seg))) out.push(m[0].replace(/^(['"])(.*)\1$/s, '$2'));
+  return out;
+}
+
+/** The program and its following words, after env assignments and wrappers. */
+export function programOf(seg) {
+  let w = words(seg);
+  for (;;) {
+    while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) w = w.slice(1);
+    if (w[0] === 'env') {
+      w = w.slice(1);
+      while (w.length && (w[0].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]))) w = w[0] === '-C' || w[0] === '-u' ? w.slice(2) : w.slice(1);
+      continue;
+    }
+    if (w[0] === 'time' || w[0] === 'nice' || w[0] === 'command') {
+      w = w.slice(1);
+      continue;
+    }
+    if (w[0] === 'timeout') {
+      w = w.slice(1);
+      while (w.length && w[0].startsWith('-')) w = w.slice(1);
+      w = w.slice(1); // the duration
+      continue;
+    }
+    break;
+  }
+  // `git -C dir x`, `pnpm -C dir x`, `pnpm --filter pkg x`: drop the option and its value
+  if (w.length > 1 && ['git', 'npm', 'pnpm', 'yarn', 'bun'].includes(w[0])) {
+    const rest = [];
+    for (let i = 1; i < w.length; i++) {
+      if (rest.length === 0 && ['-C', '--dir', '--prefix', '--filter', '-F', '--cwd', '-c', '-w', '--workspace'].includes(w[i])) i++;
+      else if (rest.length === 0 && w[i].startsWith('-') && w[0] !== 'git') continue;
+      else rest.push(w[i]);
+    }
+    w = [w[0], ...rest];
+  }
+  return w;
+}
+
+/** 'exec' | 'read' | 'cd' | 'wrapped' | 'other' for one segment. */
+export function classifySegment(seg, extra = null) {
+  const w = programOf(seg);
+  const [p, a, b] = w;
+  if (!p) return 'other';
+  if (p === 'cd' || p === 'pushd') return 'cd';
+  if (/(^|\/)run\.mjs$/.test(p) || /(^|\/)run\.mjs$/.test(a ?? '') || p === 'run-tool') return 'wrapped';
+  if (extra && extra.test(seg.trim())) return 'exec';
+  if (READ_PROGRAMS.has(p)) return 'read';
+  if (p === 'git') return GIT_WRITE.has(a) ? 'exec' : 'read';
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(p)) {
+    if (!a) return p === 'yarn' ? 'exec' : 'other';
+    if (PM_READ.has(a)) return 'read';
+    if (['exec', 'x', 'dlx', 'run', 'run-script'].includes(a) && b && READ_PROGRAMS.has(b)) return 'read';
+    return 'exec';
+  }
+  if (p === 'npx' || p === 'bunx') return a && !READ_PROGRAMS.has(a) && !a.startsWith('-') ? 'exec' : 'other';
+  if (p === 'node' || p === 'deno') return w.includes('--test') || a === 'test' ? 'exec' : 'other';
+  if (/^python(3(\.\d+)?)?$/.test(p)) return a === '-m' && PY_MODULES.has(b) ? 'exec' : 'other';
+  if (PIP_LIKE.has(p)) return ['install', 'uninstall', 'download', 'wheel'].includes(a) ? 'exec' : 'read';
+  if (p === 'uv' || p === 'poetry' || p === 'pipenv') return ['sync', 'install', 'add', 'remove', 'lock', 'build', 'pip'].includes(a) ? 'exec' : 'other';
+  if (p === 'go') return ['build', 'test', 'vet', 'mod', 'install', 'get', 'generate'].includes(a) ? 'exec' : 'other';
+  if (p === 'cargo') return ['build', 'test', 'check', 'clippy', 'fmt', 'install', 'update', 'fetch', 'nextest'].includes(a) ? 'exec' : 'other';
+  if (p === 'docker' || p === 'podman') {
+    if (a === 'build' || a === 'pull' || a === 'push') return 'exec';
+    if (a === 'buildx' && b === 'build') return 'exec';
+    if (a === 'compose' && ['build', 'pull', 'up', 'down'].includes(b)) return 'exec';
+    return 'other';
+  }
+  if (p === 'dotnet') return ['build', 'test', 'restore', 'publish', 'format'].includes(a) ? 'exec' : 'other';
+  if (TOOLS.has(p)) return 'exec';
+  return 'other';
+}
+
+const SHELL_STATE =
+  /^(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=\S*\s*$|[A-Za-z_][A-Za-z0-9_]*=(?:\$\(|`|'|")|(?:export|local|declare|typeset|readonly|unset|set|shopt|source|\.|alias|trap|read|eval|exec|function|for|while|until|if|then|else|elif|do|done|fi|case|esac|select)\b|[({}]|\w+\s*\(\)\s*\{?)/;
+
+const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+const DEFAULT_BASH_TIMEOUT_MS = 120000;
+const TIMEOUT_MARGIN_SEC = 5;
+
+/**
+ * Plan for one command: the pipelines it is made of, each with `wrap` set
+ * when it runs through run, or null when nothing is wrapped.
+ *
+ * Each pipeline is wrapped on its own, so `a; b` keeps a's failure visible
+ * (one wrapper around both would report only b's exit code), and `cd`, reads
+ * and anything unknown stay in the outer shell untouched. A pipeline is
+ * wrapped when it starts with an executor and every later stage is a filter
+ * (`npm test 2>&1 | tail -80`): run's pipefail then reports the executor's
+ * exit code, and a success still prints `0`.
+ */
+export function plan(command, extra = null) {
+  const segs = splitSegments(command);
+  if (!segs || !segs.length) return null;
+  // a `&` puts work in the background: leave the whole command alone
+  if (segs.some((s) => s.op === '&')) return null;
+  // A wrapped pipeline runs in a new bash: it cannot see a shell variable or
+  // function set earlier in the command, and control flow would be cut apart.
+  if (segs.some((s) => SHELL_STATE.test(s.text))) return null;
+  const kinds = segs.map((s) => classifySegment(s.text, extra));
+  if (kinds.includes('wrapped')) return null;
+  const pipelines = [];
+  let cur = null;
+  segs.forEach((s, k) => {
+    if (!cur) cur = { stages: [], kinds: [], op: '' };
+    cur.stages.push(s.text);
+    cur.kinds.push(kinds[k]);
+    if (s.op === '|' || s.op === '|&') cur.stages[cur.stages.length - 1] += s.op === '|&' ? ' 2>&1' : '';
+    else {
+      cur.op = s.op;
+      pipelines.push(cur);
+      cur = null;
+    }
+  });
+  for (const p of pipelines) {
+    p.text = p.stages.join(' | ');
+    p.wrap = p.kinds[0] === 'exec' && p.kinds.slice(1).every((k) => k === 'read');
+  }
+  if (!pipelines.some((p) => p.wrap)) return null;
+  return pipelines;
+}
+
+// Claude Code rule `Bash(x)`: `x:*` or `x *` is a prefix match, `*` elsewhere a
+// wildcard, anything else exact. Returns a predicate over one segment.
+function ruleMatcher(rule) {
+  const m = /^Bash(?:\((.*)\))?$/s.exec(rule.trim());
+  if (!m) return null;
+  if (m[1] === undefined || m[1] === '*' || m[1] === '') return () => true;
+  const r = m[1];
+  if (r.endsWith(':*')) {
+    const pre = r.slice(0, -2);
+    return (s) => s === pre || s.startsWith(pre + ' ');
+  }
+  if (r.includes('*')) {
+    const rx = new RegExp('^' + r.split('*').map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 's');
+    return (s) => rx.test(s);
+  }
+  return (s) => s === r;
+}
+
+/** Read Bash allow/ask/deny rules from the settings files Claude Code loads. */
+export function loadRules({ cwd = process.cwd(), env = process.env, home = os.homedir() } = {}) {
+  const project = env.CLAUDE_PROJECT_DIR || cwd;
+  const files = [
+    '/etc/claude-code/managed-settings.json',
+    path.join(home, '.claude', 'settings.json'),
+    path.join(project, '.claude', 'settings.json'),
+    path.join(project, '.claude', 'settings.local.json'),
+  ];
+  const rules = { allow: [], ask: [], deny: [] };
+  for (const f of files) {
+    let j;
+    try {
+      j = JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const k of Object.keys(rules)) for (const r of j?.permissions?.[k] ?? []) if (typeof r === 'string' && /^Bash\b/.test(r)) rules[k].push(r);
+  }
+  return rules;
+}
+
+/**
+ * true when the user's rules allow every stage of every pipeline and none is
+ * asked or denied. The hook's `allow` covers the whole rewritten command, so
+ * unwrapped parts must pass too; only `cd` and the filters after a wrapped
+ * executor (they read its output, nothing else) need no rule.
+ */
+export function allowedByRules(pipelines, rules) {
+  const fns = (list) => list.map(ruleMatcher).filter(Boolean);
+  const allow = fns(rules.allow);
+  const block = fns([...rules.ask, ...rules.deny]);
+  return pipelines.every((p) =>
+    p.stages.every((stage, k) => {
+      const t = stage.trim();
+      if (!t) return true;
+      if (block.some((f) => f(t))) return false;
+      if (p.wrap && k > 0) return true;
+      return classifySegment(t) === 'cd' || allow.some((f) => f(t));
+    }),
+  );
+}
+
+/**
+ * @param event  the PreToolUse hook input
+ * @param opts   { runPath, env, rules }  rules: { allow, ask, deny } or a loader
+ */
+export function decide(event, opts = {}) {
+  const env = opts.env ?? process.env;
+  const mode = (env.RUN_TOOL_HOOK || '').toLowerCase();
+  if (mode === 'off' || event?.tool_name !== 'Bash') return null;
+  const input = event.tool_input ?? {};
+  if (input.run_in_background || typeof input.command !== 'string') return null;
+  const pmode = event.permission_mode || 'default';
+  if (NEVER_MODES.has(pmode)) return null;
+  let extra = null;
+  if (env.RUN_TOOL_HOOK_EXTRA) {
+    try {
+      extra = new RegExp(env.RUN_TOOL_HOOK_EXTRA);
+    } catch {
+      extra = null;
+    }
+  }
+  const p = plan(input.command, extra);
+  if (!p) return null;
+
+  let decision;
+  if (mode === 'always' || BYPASS_MODES.has(pmode)) decision = undefined;
+  else {
+    const rules = typeof opts.rules === 'function' ? opts.rules(event) : opts.rules ?? loadRules({ cwd: event.cwd, env });
+    if (!allowedByRules(p, rules)) return null;
+    decision = 'allow';
+  }
+
+  const bashMs = Number(input.timeout) > 0 ? Number(input.timeout) : DEFAULT_BASH_TIMEOUT_MS;
+  const timeoutSec = Math.max(1, Math.floor(bashMs / 1000) - TIMEOUT_MARGIN_SEC);
+  const runPath = opts.runPath;
+  const command = p
+    .map((x) => (x.wrap ? `node ${shq(runPath)} --explain-success --timeout ${timeoutSec} -- ${shq(x.text)}` : x.text) + (x.op ? ` ${x.op === '\n' ? ';' : x.op}` : ''))
+    .join(' ');
+  const out = { hookEventName: 'PreToolUse', updatedInput: { ...input, command } };
+  if (decision) {
+    out.permissionDecision = decision;
+    out.permissionDecisionReason = 'run-tool: allowed by your Bash rules; output goes to a log';
+  }
+  return { hookSpecificOutput: out };
+}

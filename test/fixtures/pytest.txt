@@ -1,0 +1,22 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.1, pytest-8.0.0, pluggy-1.4.0
+rootdir: /work/widget-shop
+collected 92 items
+
+@@NOISE 45 tests/test_catalog_{i}.py::test_list_widgets_{i} PASSED@@
+tests/test_cart.py::test_total_with_tax FAILED
+@@NOISE 45 tests/test_orders_{i}.py::test_order_flow_{i} PASSED@@
+
+=================================== FAILURES ===================================
+_____________________________ test_total_with_tax ______________________________
+
+    def test_total_with_tax():
+        cart = Cart([Item("A1", 100)])
+>       assert cart.total(tax=0.2) == 120
+E       assert 100 == 120
+E        +  where 100 = <bound method Cart.total of Cart(items=1)>(tax=0.2)
+
+tests/test_cart.py:14: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_cart.py::test_total_with_tax - assert 100 == 120
+========================= 1 failed, 91 passed in 0.82s =========================

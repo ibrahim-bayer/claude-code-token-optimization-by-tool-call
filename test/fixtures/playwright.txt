@@ -1,0 +1,27 @@
+
+Running 64 tests using 4 workers
+
+@@NOISE 40   ✓  {n} [chromium] › catalog.spec.ts:{i}:5 › catalog › lists widget {i} (1.{i}s)@@
+  ✘  41 [chromium] › checkout.spec.ts:20:5 › checkout › pays with a saved card (5.1s)
+@@NOISE 22   ✓  {n} [chromium] › account.spec.ts:{i}:5 › account › edits profile field {i} (0.{i}s)@@
+
+
+  1) [chromium] › checkout.spec.ts:20:5 › checkout › pays with a saved card ────────────────────────
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator:  getByTestId('payment-confirmed')
+    Expected: visible
+    Received: <element(s) not found>
+    Timeout:  5000ms
+
+      22 |     await page.getByRole('button', { name: 'Pay now' }).click();
+    > 23 |     await expect(page.getByTestId('payment-confirmed')).toBeVisible();
+         |                                                         ^
+      24 |   });
+
+        at /work/widget-shop/e2e/checkout.spec.ts:23:57
+
+  1 failed
+    [chromium] › checkout.spec.ts:20:5 › checkout › pays with a saved card ─────────────────────────
+  63 passed (48.2s)

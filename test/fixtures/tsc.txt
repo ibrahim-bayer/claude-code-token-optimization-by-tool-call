@@ -1,0 +1,11 @@
+Scope: 6 of 7 workspace projects
+@@NOISE 50 packages/lib-{i} typecheck$ tsc --noEmit -p tsconfig.json\npackages/lib-{i} typecheck: Done@@
+packages/web typecheck$ tsc --noEmit -p tsconfig.json
+packages/web typecheck: src/cart/total.ts(14,7): error TS2322: Type 'string' is not assignable to type 'number'.
+packages/web typecheck: src/cart/total.ts(31,18): error TS2345: Argument of type 'Widget | undefined' is not assignable to parameter of type 'Widget'.
+packages/web typecheck:   Type 'undefined' is not assignable to type 'Widget'.
+packages/web typecheck: Failed
+@@NOISE 20 packages/tool-{i} typecheck$ tsc --noEmit\npackages/tool-{i} typecheck: Done@@
+/work/widget-shop/packages/web:
+ ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  web@1.0.0 typecheck: `tsc --noEmit -p tsconfig.json`
+Exit status 2

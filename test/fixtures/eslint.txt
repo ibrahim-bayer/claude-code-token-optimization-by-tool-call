@@ -1,0 +1,15 @@
+> widget-shop@1.0.0 lint /work/widget-shop
+> eslint src
+
+@@NOISE 30 /work/widget-shop/src/catalog/list-{i}.tsx\n  {i}:5  warning  Unexpected console statement  no-console\n@@
+/work/widget-shop/src/cart/total.ts
+   3:10  warning  'unusedHelper' is defined but never used  @typescript-eslint/no-unused-vars
+  14:7   error    'sum' is not defined                       no-undef
+  20:3   warning  Unexpected console statement                no-console
+  31:18  error    Unsafe call of an `any` typed value          @typescript-eslint/no-unsafe-call
+
+@@NOISE 30 /work/widget-shop/src/orders/row-{i}.tsx\n  {i}:2  warning  React Hook useEffect has a missing dependency  react-hooks/exhaustive-deps\n@@
+✖ 64 problems (2 errors, 62 warnings)
+  0 errors and 1 warning potentially fixable with the `--fix` option.
+
+ ELIFECYCLE  Command failed with exit code 1.

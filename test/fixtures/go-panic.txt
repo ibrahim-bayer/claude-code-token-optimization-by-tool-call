@@ -1,0 +1,14 @@
+@@NOISE 70 === RUN   TestQueue{i}\n--- PASS: TestQueue{i} (0.00s)@@
+panic: runtime error: index out of range [3] with length 3
+
+goroutine 7 [running]:
+example.com/widgetshop/queue.(*Ring).Pop(0xc000012345)
+	/work/widget-shop/queue/ring.go:44 +0x1d2
+example.com/widgetshop/queue.TestRingWrap(0xc0000a2000)
+	/work/widget-shop/queue/ring_test.go:19 +0x85
+testing.tRunner(0xc0000a2000, 0x5a1f20)
+	/usr/local/go/src/testing/testing.go:1595 +0xff
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:1648 +0x3ad
+FAIL	example.com/widgetshop/queue	0.031s
+FAIL

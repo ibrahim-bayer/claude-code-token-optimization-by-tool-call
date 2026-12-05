@@ -1,0 +1,18 @@
+  ▲ Next.js 14.2.3
+
+   Creating an optimized production build ...
+@@NOISE 70  ⚙ compiling route /widgets/{i}@@
+Failed to compile.
+
+./src/app/widgets/[id]/page.tsx:12:5
+Type error: Property 'priceCents' does not exist on type 'Widget'.
+
+  10 |   const widget = await getWidget(params.id);
+  11 |   return (
+> 12 |     <Price value={widget.priceCents} />
+     |     ^
+  13 |   );
+
+
+Next.js build worker exited with code: 1 and signal: null
+ ELIFECYCLE  Command failed with exit code 1.

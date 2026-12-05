@@ -1,0 +1,20 @@
+#0 building with "default" instance using docker driver
+
+@@NOISE 60 #{i} [deps {i}/9] COPY packages/lib-{i}/package.json packages/lib-{i}/\n#{i} DONE 0.{i}s@@
+#71 [build 6/9] RUN pnpm --filter web build
+#71 0.812 > web@1.0.0 build /app/packages/web
+#71 3.441 Error: Cannot find module '@widget/ui/dist/index.js'
+#71 3.442     at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)
+#71 ERROR: process "/bin/sh -c pnpm --filter web build" did not complete successfully: exit code: 1
+------
+ > [build 6/9] RUN pnpm --filter web build:
+3.441 Error: Cannot find module '@widget/ui/dist/index.js'
+3.442     at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)
+------
+Dockerfile:31
+--------------------
+  30 |     COPY . .
+  31 | >>> RUN pnpm --filter web build
+  32 |
+--------------------
+ERROR: failed to solve: process "/bin/sh -c pnpm --filter web build" did not complete successfully: exit code: 1
