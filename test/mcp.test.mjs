@@ -110,3 +110,31 @@ test('mcp: initialize, tools/list, tools/call success and failure, ping, unknown
     await s.close();
   }
 });
+
+test('mcp: notifications/cancelled stops the running command and sends no reply; serverInfo has the package version', async () => {
+  const s = startServer();
+  const { VERSION } = await import('../src/version.mjs');
+  const init = await s.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+  assert.equal(init.result.serverInfo.version, VERSION);
+  const pidFile = path.join(s.logDir, 'pid');
+  let replied = false;
+  s.request('tools/call', { name: 'run', arguments: { command: `sleep 30 & echo $! > ${pidFile}; wait` } }).then(() => (replied = true));
+  while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8').trim()) await new Promise((r) => setTimeout(r, 20));
+  // the call above is request id 2
+  s.notify('notifications/cancelled', { requestId: 2, reason: 'user pressed Esc' });
+  const commandPid = Number(fs.readFileSync(pidFile, 'utf8'));
+  const deadline = Date.now() + 8000;
+  for (;;) {
+    try {
+      process.kill(commandPid, 0);
+    } catch {
+      break;
+    }
+    assert.ok(Date.now() < deadline, 'the cancelled command is still running');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  // the server still answers, and never answered the cancelled call
+  assert.deepEqual((await s.request('ping')).result, {});
+  assert.equal(replied, false);
+  await s.close();
+});

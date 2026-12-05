@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,4 +60,33 @@ test('cli: large output warning, --large-output and its env switch', () => {
   assert.equal(r.stdout, '0\n');
   r = spawnSync(process.execPath, [bin, '--', cmd], { env: { ...process.env, RUN_TOOL_LOG_DIR: dir, RUN_TOOL_LARGE_OUTPUT_BYTES: '0' }, encoding: 'utf8' });
   assert.equal(r.stdout, '0\n');
+});
+
+test('cli: several words are an argument list, each quoted (security review 0.2.0)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-tool-cli-'));
+  const r = cli(['--', 'printf', '%s\\n', 'a; echo INJECTED'], dir);
+  assert.equal(r.status, 0);
+  const log = fs.readFileSync(fs.readFileSync(path.join(dir, 'last'), 'utf8').trim(), 'utf8');
+  assert.equal(log, 'a; echo INJECTED\n');
+  // plain words and an env assignment still run as before
+  const env = cli(['--', 'FOO=1', 'bash', '-c', 'test "$FOO" = 1'], dir);
+  assert.equal(env.status, 0);
+  // one word stays a shell command string
+  assert.equal(cli(['--', 'true && false'], dir).status, 1);
+});
+
+test('cli: SIGTERM stops the command group, writes the log and exits 128+15', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-tool-cli-'));
+  const pidFile = path.join(dir, 'pid');
+  const child = spawn(process.execPath, [bin, '--', `echo started; sleep 30 & echo $! > ${pidFile}; wait`], { env: { ...process.env, RUN_TOOL_LOG_DIR: dir } });
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8').trim()) await new Promise((r) => setTimeout(r, 20));
+  child.kill('SIGTERM');
+  const code = await new Promise((r) => child.on('exit', (c) => r(c)));
+  assert.equal(code, 143);
+  assert.match(stderr, /stopped by SIGTERM; log=\S+/);
+  const commandPid = Number(fs.readFileSync(pidFile, 'utf8'));
+  // the grace period is 5 s; the command's own SIGTERM default ends it well before
+  assert.throws(() => process.kill(commandPid, 0), /ESRCH/);
 });

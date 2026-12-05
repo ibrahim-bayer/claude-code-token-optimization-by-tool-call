@@ -3,6 +3,7 @@
 import readline from 'node:readline';
 import { run, DEFAULT_TIMEOUT_SEC } from '../src/exec.mjs';
 import { extract, LARGE_OUTPUT_BYTES, largeOutputThreshold } from '../src/extract.mjs';
+import { VERSION } from '../src/version.mjs';
 
 export const PROTOCOL_VERSION = '2025-06-18';
 
@@ -31,14 +32,18 @@ const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
 const error = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
 
-async function callRun(args = {}) {
+// In-flight tools/call requests: id -> AbortController. A cancelled request
+// stops its command's process group and gets no reply (MCP cancellation).
+const inflight = new Map();
+
+async function callRun(args = {}, abortSignal) {
   const { command, cwd, showWarning = false, timeoutSec = DEFAULT_TIMEOUT_SEC } = args;
   const large = Number(args.largeOutputBytes);
   const largeOutputBytes = args.largeOutputBytes !== undefined && Number.isFinite(large) && large >= 0 ? large : largeOutputThreshold();
   if (typeof command !== 'string' || !command.trim()) throw Object.assign(new Error('`command` must be a non-empty string'), { code: -32602 });
   if (cwd !== undefined && typeof cwd !== 'string') throw Object.assign(new Error('`cwd` must be a string'), { code: -32602 });
   const t = Number(timeoutSec);
-  const r = await run(command, { cwd: cwd || process.cwd(), timeoutSec: Number.isFinite(t) && t > 0 ? t : DEFAULT_TIMEOUT_SEC });
+  const r = await run(command, { cwd: cwd || process.cwd(), timeoutSec: Number.isFinite(t) && t > 0 ? t : DEFAULT_TIMEOUT_SEC, abortSignal });
   const text = extract(r.text, { exitCode: r.exitCode, timedOut: r.timedOut, command, logPath: r.logPath, showWarning: !!showWarning, largeOutputBytes });
   return { content: [{ type: 'text', text }], isError: r.exitCode !== 0 };
 }
@@ -51,10 +56,12 @@ async function handle(msg) {
       return reply(id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'run-tool', version: '1.0.0' },
+        serverInfo: { name: 'run-tool', version: VERSION },
       });
-    case 'notifications/initialized':
     case 'notifications/cancelled':
+      inflight.get(params?.requestId)?.abort();
+      return;
+    case 'notifications/initialized':
       return;
     case 'ping':
       return reply(id, {});
@@ -62,12 +69,19 @@ async function handle(msg) {
       return reply(id, { tools: [TOOL] });
     case 'tools/call': {
       if (params?.name !== 'run') return error(id, -32602, `unknown tool: ${params?.name}`);
+      const ac = new AbortController();
+      if (!isNotification) inflight.set(id, ac);
       try {
-        return reply(id, await callRun(params.arguments));
+        const result = await callRun(params.arguments, ac.signal);
+        if (!ac.signal.aborted) reply(id, result);
       } catch (e) {
+        if (ac.signal.aborted) return;
         if (e.code === -32602) return error(id, -32602, e.message);
         return reply(id, { content: [{ type: 'text', text: `run-tool error: ${e.message}` }], isError: true });
+      } finally {
+        inflight.delete(id);
       }
+      return;
     }
     default:
       if (isNotification) return;
@@ -94,7 +108,13 @@ rl.on('line', (line) => {
   pending.add(p);
   p.finally(() => pending.delete(p));
 });
-rl.on('close', async () => {
+// The client went away or stopped the server: stop every running command
+// (each still writes its log), then exit.
+async function shutdown(stopRunning) {
+  if (stopRunning) for (const ac of inflight.values()) ac.abort();
   await Promise.allSettled([...pending]);
   process.exit(0);
-});
+}
+// stdin closing after the last request is normal: finish what is running.
+rl.on('close', () => shutdown(false));
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => shutdown(true));

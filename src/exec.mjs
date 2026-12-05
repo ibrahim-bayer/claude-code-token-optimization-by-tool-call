@@ -73,16 +73,31 @@ function readRaw(rawPath) {
   }
 }
 
-// Retention: drop logs older than maxAgeMs, then the oldest until the
-// directory's logs total at most maxBytes. `keep` paths are never deleted.
+// Only names run-tool writes: the log dir may be a folder with other files.
+export const LOG_NAME_RE = /^\d{8}T\d{6}-\d+-[a-z0-9-]+\.log$/;
+const RAW_NAME_RE = /^\.raw-(\d+)-\d+-[a-z0-9]+$/;
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+// Retention: drop run-tool's logs older than maxAgeMs, then the oldest until
+// they total at most maxBytes, and raw files a dead run left behind. `keep`
+// paths are never deleted.
 export function retain(dir, opts = {}) {
   const { maxAgeMs = RETENTION.maxAgeMs, maxBytes = RETENTION.maxBytes, keep = [], now = Date.now() } = opts;
-  let entries;
+  let names;
   try {
-    entries = fs.readdirSync(dir).filter((n) => n.endsWith('.log'));
+    names = fs.readdirSync(dir);
   } catch {
     return [];
   }
+  const entries = names.filter((n) => LOG_NAME_RE.test(n));
   const keepSet = new Set(keep.map((p) => path.resolve(p)));
   const files = [];
   for (const name of entries) {
@@ -102,6 +117,10 @@ export function retain(dir, opts = {}) {
       return false;
     }
   };
+  for (const name of names) {
+    const m = RAW_NAME_RE.exec(name);
+    if (m && Number(m[1]) !== process.pid && !pidAlive(Number(m[1]))) del({ p: path.join(dir, name) });
+  }
   let remaining = [];
   for (const f of files) {
     if (!keepSet.has(path.resolve(f.p)) && now - f.mtime > maxAgeMs) del(f);
@@ -133,8 +152,11 @@ function killGroup(pid, sig) {
 }
 
 /**
- * Run a command. Returns { exitCode, timedOut, signal, logPath, text, lines }.
- * `text` is exactly the content of the log file.
+ * Run a command. Returns { exitCode, timedOut, aborted, signal, logPath, text, lines }.
+ * `text` is exactly the content of the log file. `abortSignal` (an AbortSignal)
+ * stops the command's whole process group, like a timeout; the log is still
+ * written. The library installs no process signal handlers: the caller maps
+ * its own signals to the AbortSignal (bin/run.mjs, bin/mcp.mjs).
  */
 export async function run(command, opts = {}) {
   const {
@@ -145,11 +167,14 @@ export async function run(command, opts = {}) {
     killGraceMs = KILL_GRACE_MS,
     cap = LOG_CAP,
     retention = RETENTION,
+    abortSignal,
   } = opts;
-  fs.mkdirSync(dir, { recursive: true });
+  // Logs hold the full output, unmasked: private to the user. A folder that
+  // already exists keeps its own mode.
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const started = new Date();
   const rawPath = path.join(dir, `.raw-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  const fd = fs.openSync(rawPath, 'w');
+  const fd = fs.openSync(rawPath, 'w', 0o600);
   let child;
   // node reports a missing cwd as "spawn bash ENOENT", which reads as a missing shell
   let cwdError = null;
@@ -175,6 +200,7 @@ export async function run(command, opts = {}) {
   let exitCode = 127;
   let signal = null;
   let timedOut = false;
+  let aborted = false;
   if (child) {
     fs.closeSync(fd);
     const result = await new Promise((resolve) => {
@@ -190,9 +216,23 @@ export async function run(command, opts = {}) {
         fs.appendFileSync(rawPath, `run-tool: spawn failed: ${e.message}\n`);
         finish({ code: 127, signal: null });
       });
+      // Stop the whole group: SIGTERM, then SIGKILL if it is still alive after the grace period.
+      const stop = () => {
+        killGroup(child.pid, 'SIGTERM');
+        setTimeout(() => {
+          if (groupAlive(child.pid)) killGroup(child.pid, 'SIGKILL');
+        }, killGraceMs).unref();
+      };
+      const onAbort = () => {
+        aborted = true;
+        stop();
+      };
+      if (abortSignal?.aborted) onAbort();
+      else abortSignal?.addEventListener('abort', onAbort, { once: true });
       child.on('exit', (code, sig) => {
-        if (!timedOut) return finish({ code, signal: sig });
-        // Timed out: wait for the group to die (SIGKILL after the grace period).
+        abortSignal?.removeEventListener('abort', onAbort);
+        if (!timedOut && !aborted) return finish({ code, signal: sig });
+        // Stopped: wait for the group to die (SIGKILL after the grace period).
         const deadline = Date.now() + killGraceMs;
         const poll = () => {
           if (!groupAlive(child.pid)) return finish({ code, signal: sig });
@@ -207,11 +247,7 @@ export async function run(command, opts = {}) {
       if (timeoutSec > 0 && Number.isFinite(timeoutSec)) {
         timer = setTimeout(() => {
           timedOut = true;
-          killGroup(child.pid, 'SIGTERM');
-          // If bash itself ignores SIGTERM, escalate.
-          setTimeout(() => {
-            if (groupAlive(child.pid)) killGroup(child.pid, 'SIGKILL');
-          }, killGraceMs).unref();
+          stop();
         }, timeoutSec * 1000);
       }
     });
@@ -226,10 +262,12 @@ export async function run(command, opts = {}) {
     fs.unlinkSync(rawPath);
   } catch {}
   const logPath = path.join(dir, `${stamp(started)}-${child?.pid ?? process.pid}-${slug(command)}.log`);
-  fs.writeFileSync(logPath, text);
-  fs.writeFileSync(path.join(dir, 'last'), logPath + '\n');
+  fs.writeFileSync(logPath, text, { mode: 0o600 });
+  const last = path.join(dir, 'last');
+  fs.writeFileSync(last, logPath + '\n', { mode: 0o600 });
+  fs.chmodSync(last, 0o600); // a pointer from an older version keeps its mode otherwise
   retain(dir, { ...retention, keep: [logPath] });
-  return { exitCode, timedOut, signal, logPath, text, lines: toLines(text) };
+  return { exitCode, timedOut, aborted, signal, logPath, text, lines: toLines(text) };
 }
 
 export function lastLog(env = process.env) {

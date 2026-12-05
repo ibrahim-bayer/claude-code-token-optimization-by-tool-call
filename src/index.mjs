@@ -3,3 +3,4 @@ export { clean, stripAnsi, stripCiMarkers, resolveCR, toLines, tailLines, headLi
 export { extract, successLine, outputSize, largeOutput, largeOutputLine, largeOutputThreshold, LARGE_OUTPUT_BYTES, DEFAULT_BUDGET } from './extract.mjs';
 export { run, lastLog, logDir, DEFAULT_TIMEOUT_SEC } from './exec.mjs';
 export { decide as hookDecision } from './hook.mjs';
+export { VERSION } from './version.mjs';

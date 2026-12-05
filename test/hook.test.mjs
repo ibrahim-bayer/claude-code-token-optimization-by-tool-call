@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { splitSegments, classifySegment, plan, decide } from '../src/hook.mjs';
+import { splitSegments, classifySegment, plan, decide, loadRules } from '../src/hook.mjs';
 
 const RUN = '/opt/run-tool/bin/run.mjs';
 const ev = (command, extra = {}) => ({ tool_name: 'Bash', tool_input: { command, ...extra }, permission_mode: 'default', cwd: '/x' });
@@ -124,4 +124,66 @@ test('hook mode: a success says what happened in one line', async () => {
   assert.equal(extract('a\n\nb\n', { exitCode: 0, explainSuccess: true, logPath: '/l/x.log' }), '0 (exit 0; 2 lines of output hidden by run-tool; log=/l/x.log)');
   assert.equal(extract('', { exitCode: 0, explainSuccess: true, logPath: '/l/x.log' }), '0 (exit 0, no output)');
   assert.match(decide(ev('npm test'), { runPath: RUN, rules: ALLOW_ALL, env: {} }).hookSpecificOutput.updatedInput.command, / --explain-success --timeout 115 /);
+});
+
+// Security review of 0.2.0: each case below was wrapped (and given `allow`) before 0.3.0.
+const REVIEW_RULES = { allow: ['Bash(npm test:*)'], ask: [], deny: ['Bash(rm:*)', 'Bash(curl:*)'] };
+const REVIEW_CASES = [
+  'npm test # note; rm -rf /tmp/x',
+  'npm test #note',
+  'npm test $(rm -rf x)',
+  'npm test `rm -rf x`',
+  'npm test "$(rm -rf x)"',
+  'npm test <(rm -rf x)',
+  'npm test >(cat)',
+  'cd "$(touch /tmp/pwn)" && npm test',
+  'npm test > ~/.bashrc',
+  'npm test >> log.txt',
+  'npm test &> out.txt',
+  'npm test < input.txt',
+  "npm test 2>&1 | awk 'BEGIN{system(\"rm -rf x\")}'",
+  'npm test | find . -exec rm {} \;',
+  'npm test | tee ~/.bashrc',
+  'npm test | sort -o ~/.ssh/authorized_keys',
+  'npm test | sort -uo out',
+  'npm test | sort --output=out',
+  'npm test | uniq - out',
+  'npm test | sed -n 1p',
+  "npm test $'a\\'; rm -rf x'",
+];
+
+test('security: the review cases are left alone in default mode', () => {
+  for (const c of REVIEW_CASES) assert.equal(decide(ev(c), { runPath: RUN, rules: REVIEW_RULES, env: {} }), null, c);
+});
+
+test('security: comments, substitution and redirects are left alone in bypass and always modes too', () => {
+  const none = { allow: [], ask: [], deny: [] };
+  for (const c of REVIEW_CASES.slice(0, 12)) {
+    assert.equal(decide({ ...ev(c), permission_mode: 'bypassPermissions' }, { runPath: RUN, rules: none, env: {} }), null, c);
+    assert.equal(decide(ev(c), { runPath: RUN, rules: none, env: { RUN_TOOL_HOOK: 'always' } }), null, c);
+  }
+});
+
+test('security: an ask or deny rule on any stage keeps the command unwrapped in every mode', () => {
+  const rules = { allow: [], ask: ['Bash(git push:*)'], deny: ['Bash(tail:*)'] };
+  for (const pmode of ['default', 'bypassPermissions']) {
+    assert.equal(decide({ ...ev('npm test 2>&1 | tail -5'), permission_mode: pmode }, { runPath: RUN, rules, env: {} }), null, pmode);
+    assert.equal(decide({ ...ev('npm test && git push'), permission_mode: pmode }, { runPath: RUN, rules, env: {} }), null, pmode);
+  }
+  assert.ok(decide({ ...ev('npm test'), permission_mode: 'bypassPermissions' }, { runPath: RUN, rules, env: {} }));
+});
+
+test('security: safe filters, `2>&1`, `|&` and quoted `#` or `>` still wrap', () => {
+  const d = (c) => decide(ev(c), { runPath: RUN, rules: REVIEW_RULES, env: {} });
+  for (const c of ['npm test 2>&1 | tail -40', 'npm test |& grep -n FAIL | head -5', 'npm test | sort | uniq -c | sort -rn', 'npm test | wc -l', "npm test -- -t 'fix #12 > b'", 'npm test -- -t "issue #3"', 'npm test -- --grep=a#b'])
+    assert.ok(d(c), c);
+  // a filter that can write or run code needs its own allow rule
+  assert.ok(decide(ev('npm test | sed -n 1p'), { runPath: RUN, rules: { ...REVIEW_RULES, allow: [...REVIEW_RULES.allow, 'Bash(sed:*)'] }, env: {} }));
+});
+
+test('loadRules reads the managed settings path of each platform', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-tool-rules-'));
+  fs.mkdirSync(path.join(dir, '.claude'));
+  fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Bash(rm:*)', 'Read(x)'] } }));
+  for (const platform of ['linux', 'darwin', 'win32']) assert.deepEqual(loadRules({ cwd: dir, env: {}, home: '/nonexistent', platform }).deny, ['Bash(rm:*)']);
 });

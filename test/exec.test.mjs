@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { run, retain, capText, slug, toLines } from '../src/exec.mjs';
 import { extract } from '../src/extract.mjs';
 
@@ -114,37 +115,40 @@ test('L<N> refs in the extract equal line N of the real log file', async () => {
 
 test('retention deletes logs older than the max age', () => {
   const dir = tmp();
-  const old = path.join(dir, 'old.log');
-  const fresh = path.join(dir, 'fresh.log');
+  const old = path.join(dir, '20261101T101010-123-npm-test.log');
+  const fresh = path.join(dir, '20261201T101010-124-npm-test.log');
   const other = path.join(dir, 'notes.txt');
-  for (const p of [old, fresh, other]) fs.writeFileSync(p, 'x');
+  // the review's case: someone else's log in a shared RUN_TOOL_LOG_DIR
+  const foreign = path.join(dir, 'app-prod.log');
+  for (const p of [old, fresh, other, foreign]) fs.writeFileSync(p, 'x');
   const eightDays = (Date.now() - 8 * 24 * 3600 * 1000) / 1000;
-  fs.utimesSync(old, eightDays, eightDays);
-  fs.utimesSync(other, eightDays, eightDays);
+  for (const p of [old, other, foreign]) fs.utimesSync(p, eightDays, eightDays);
   const deleted = retain(dir);
   assert.deepEqual(deleted, [old]);
   assert.ok(fs.existsSync(fresh));
   assert.ok(fs.existsSync(other));
+  assert.ok(fs.existsSync(foreign));
 });
 
 test('retention deletes the oldest logs until under the size limit', () => {
   const dir = tmp();
   const now = Date.now() / 1000;
-  const names = ['a.log', 'b.log', 'c.log', 'd.log'];
+  const names = ['a', 'b', 'c', 'd'].map((x, i) => `2026120${i + 1}T000000-1-${x}.log`);
   names.forEach((n, i) => {
     const p = path.join(dir, n);
     fs.writeFileSync(p, 'x'.repeat(100));
     fs.utimesSync(p, now - 100 + i, now - 100 + i);
   });
-  const deleted = retain(dir, { maxBytes: 250, keep: [path.join(dir, 'a.log')] });
-  // a.log is the oldest but kept (the current log); b and c go
-  assert.deepEqual(deleted.map((p) => path.basename(p)), ['b.log', 'c.log']);
-  assert.deepEqual(fs.readdirSync(dir).sort(), ['a.log', 'd.log']);
+  fs.writeFileSync(path.join(dir, 'big-foreign.log'), 'x'.repeat(1000));
+  const deleted = retain(dir, { maxBytes: 250, keep: [path.join(dir, names[0])] });
+  // a is the oldest but kept (the current log); b and c go; a foreign file neither counts nor goes
+  assert.deepEqual(deleted.map((p) => path.basename(p)), [names[1], names[2]]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [names[0], names[3], 'big-foreign.log']);
 });
 
 test('run applies retention in the log dir', async () => {
   const dir = tmp();
-  const stale = path.join(dir, 'stale.log');
+  const stale = path.join(dir, '20261101T000000-9-stale.log');
   fs.writeFileSync(stale, 'x');
   const t = (Date.now() - 30 * 24 * 3600 * 1000) / 1000;
   fs.utimesSync(stale, t, t);
@@ -164,4 +168,48 @@ test('log cap keeps head and tail with one marker line', () => {
   assert.equal(markers.length, 1);
   assert.ok(Buffer.byteLength(capped) < 2200);
   assert.equal(capText('small\n', { maxBytes: 2000, headBytes: 200, tailBytes: 1800 }), 'small\n');
+});
+
+test('retention removes raw files of dead runs only', () => {
+  const dir = tmp();
+  const dead = spawnSync('true').pid;
+  const deadRaw = path.join(dir, `.raw-${dead}-1-abc`);
+  const liveRaw = path.join(dir, `.raw-${process.ppid}-1-abc`);
+  const other = path.join(dir, '.raw-notes');
+  for (const p of [deadRaw, liveRaw, other]) fs.writeFileSync(p, 'x');
+  retain(dir);
+  assert.equal(fs.existsSync(deadRaw), false);
+  assert.ok(fs.existsSync(liveRaw));
+  assert.ok(fs.existsSync(other));
+});
+
+test('logs are private: a new log dir is 0700, the log and `last` 0600', async () => {
+  const dir = path.join(tmp(), 'logs');
+  const r = await run('echo secret', { dir });
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(r.logPath).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(dir, 'last')).mode & 0o777, 0o600);
+});
+
+test('an existing log dir keeps its mode', async () => {
+  const dir = tmp();
+  fs.chmodSync(dir, 0o755);
+  await run('true', { dir });
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o755);
+});
+
+test('abortSignal stops the whole process group and still writes the log', async () => {
+  const dir = tmp();
+  const pidFile = path.join(dir, 'pid');
+  const ac = new AbortController();
+  const p = run(`echo started; sleep 30 & echo $! > ${pidFile}; wait`, { dir, abortSignal: ac.signal, killGraceMs: 500 });
+  while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8').trim()) await new Promise((r) => setTimeout(r, 20));
+  ac.abort();
+  const r = await p;
+  assert.equal(r.aborted, true);
+  assert.notEqual(r.exitCode, 0);
+  assert.match(r.text, /started/);
+  const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
+  assert.throws(() => process.kill(childPid, 0), /ESRCH/);
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith('.raw-')), []);
 });

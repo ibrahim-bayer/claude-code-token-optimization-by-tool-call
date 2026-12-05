@@ -110,15 +110,18 @@ The results are reported in full, including the parts that did not go our way.
 
 ```
 node bin/run.mjs [--show-warning] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
+node bin/run.mjs [options] -- <program> <arg>...   # an argument list, each argument quoted
 node bin/run.mjs --last          # print the path of the latest log
 ```
 
 - The command runs as `bash -o pipefail -c <command>`, with stdout and stderr merged in arrival order.
+- **One word after `--` is a shell string**, run as written: `run -- 'npm test 2>&1 | tail -5'`. **Several words are an argument list**, as your shell split them, and each is quoted again: `run -- printf '%s\n' 'a; b'` prints `a; b` and runs nothing else.
 - The CLI exits with the command's exit code.
 - The default timeout is 600 s. On timeout:
   - The whole process group gets SIGTERM, then SIGKILL 5 s later.
   - The exit code is 124 and the header ends in ` timeout`.
 - A command killed by a signal exits with 128 + signo.
+- **Stopping run stops the command.** SIGINT, SIGTERM and SIGHUP (Ctrl-C, Esc in Claude Code, a closed terminal) go to the command's whole process group, the log is still written, and run exits with 128 + signo. A SIGKILL of run cannot be forwarded: the command then keeps running.
 
 Success:
 
@@ -175,7 +178,9 @@ warning: large output: 412 KB, 8210 lines (over 100 KB; ~118k tokens to read who
 | `timeoutSec` | number | no | `600` |
 | `largeOutputBytes` | number | no | `100000` (`0` = off) |
 
-It returns `{content:[{type:"text", text}], isError: exit !== 0}`.
+It returns `{content:[{type:"text", text}], isError: exit !== 0}`. A `notifications/cancelled` for a running call stops its command's process group and the call gets no reply. SIGINT, SIGTERM or SIGHUP to the server stops every running command; when stdin closes, running commands finish first.
+
+> **The `run` tool is a shell with no rules of its own.** Claude Code's `Bash(…)` allow, ask and deny rules do not apply to an MCP tool: approving `mcp__run-tool__run` with "always allow" lets the agent run any command through it without a prompt. Allow it only where you would allow every Bash command, or keep it on ask.
 
 Registration example (documentation only; nothing in this repo changes your config):
 
@@ -216,9 +221,13 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
   - a `&`;
   - a heredoc;
   - control flow (`for`, `if`, subshells);
-  - shell state (`X=…;`, `export`, `source`).
+  - shell state (`X=…;`, `export`, `source`);
+  - a comment (`#` at the start of a word);
+  - command or process substitution: `$(…)`, backticks, `<(…)`, `>(…)`, also inside double quotes;
+  - a redirect other than `2>&1` (`> file`, `>> file`, `&> file`, `< file`);
+  - ANSI-C quoting (`$'…'`, `$"…"`).
 
-  A wrapped pipeline runs in a new bash and could not see them.
+  A wrapped pipeline runs in a new bash and could not see shell state. The rest is refused because a wrapped pipeline becomes one quoted argument of run: a comment would swallow its closing quote and let the rest of the line run unwrapped, and a permission rule can no longer see what is nested inside it. A command the hook leaves alone runs exactly as written and goes through Claude Code's normal permission check.
 - **Output on success:** the hook passes `--explain-success`, so a success prints one line: `0 (exit 0; N lines of output hidden by run-tool; log=…)`. With a bare `0`, an agent that never asked for run took the `0` as the command's own output. It went looking for the real output: it re-ran installs and inspected the package-manager binary.
 - **Timeout:** the Bash tool's `timeout` (default 120 s) becomes `--timeout` minus 5 s, so run kills its process group before the Bash tool gives up. When one command has several wrapped pipelines, each gets that limit on its own. So a long first pipeline can still leave the Bash tool's limit to cut off a later one.
 
@@ -228,11 +237,13 @@ Claude Code checks permissions against the **rewritten** command (`node …/run.
 
 | Mode | What the hook does |
 |---|---|
-| `bypassPermissions` | wraps, and returns no permission decision |
+| `bypassPermissions` | wraps unless an `ask` or `deny` rule matches a stage, and returns no permission decision |
 | `plan` | does nothing |
-| any other mode | wraps only when your settings files allow every stage of the whole command (`cd` and the filters after a wrapped executor need no rule) and no `ask` or `deny` rule matches; it then returns `allow`, otherwise it leaves the command alone |
+| any other mode | wraps only when your settings files allow every stage of the whole command and no `ask` or `deny` rule matches any stage; it then returns `allow`, otherwise it leaves the command alone |
 
-- **What the hook reads:** the managed settings, the user settings, and the project's `settings.json` and `settings.local.json`. Rules given only with `--allowedTools` on the command line are invisible to it.
+- **Stages that need no rule:** `cd`, and these filters after a wrapped executor: `head`, `tail`, `grep`, `egrep`, `fgrep`, `wc`, `cut`, `tr`, `uniq` (flags only), `column`, `nl`, `sort` (without `-o`, `--output` or `--compress-program`). A stage that can write a file or run a program (`awk`, `sed`, `find`, `tee`, `xargs`, …) needs its own allow rule, like any other command.
+- **Why `ask` and `deny` count in every mode:** once a command is wrapped, the original is one quoted argument of `node …/run.mjs`, and a rule such as `Bash(rm:*)` no longer matches what is nested in it. So the hook never wraps a command that a rule would ask or deny as written.
+- **What the hook reads:** the managed settings (`/etc/claude-code/` on Linux, `/Library/Application Support/ClaudeCode/` on macOS), the user settings, and the project's `settings.json` and `settings.local.json`. Rules given only on the command line (`--allowedTools`, `--disallowedTools`) are invisible to it: with them, keep the hook off or use settings files.
 - **Switches:**
   - `RUN_TOOL_HOOK=off` disables the hook.
   - `RUN_TOOL_HOOK=always` wraps without a permission decision. Use it only where your permission setup already allows the rewritten command.
@@ -260,7 +271,8 @@ const summary = extract(text, { exitCode: 1, logPath });
 | `headLines(lines, max, more?)` | at most `max` lines, the last one saying how many were left out |
 | `extract(text, opts)` | the run result text (`0`, or the failure extract) |
 | `outputSize(text)`, `largeOutput(text, threshold?)`, `largeOutputLine`, `largeOutputThreshold(env)` | the large-output check |
-| `run(command, opts)` | spawn, time out, write the cleaned log; returns `{ exitCode, timedOut, logPath, text, lines }` |
+| `run(command, opts)` | spawn, time out, write the cleaned log; returns `{ exitCode, timedOut, aborted, logPath, text, lines }`. `opts.abortSignal` (an `AbortSignal`) stops the process group; the library installs no signal handlers of its own |
+| `VERSION` | the package version |
 | `hookDecision(event, opts)` | the hook's decision, for a host with its own hook runner |
 
 ## Logs
@@ -272,9 +284,12 @@ const summary = extract(text, { exitCode: 1, logPath });
 - **Cap:** when the cleaned output exceeds 20 MB, the log keeps the first 2 MB and the last 18 MB, with one marker line in between: `[run-tool: log capped, N lines (B bytes) omitted here; line numbers below are shifted]`.
   - **Line numbers after the marker shift:** `L<N>` still matches line N of the *file*, but no longer matches the command's original line N.
   - The extract is computed from the capped text, so its references stay consistent with the file.
-- **Retention**, on every run:
+- **Private, not masked.** Logs hold the full output, tokens and passwords included: run-tool masks nothing. A log directory run-tool creates is `0700`; logs and `last` are `0600`. A directory that already exists keeps its own mode.
+- **Retention**, on every run, only for files run-tool wrote (names matching the pattern above; other files in the directory are never touched):
   1. Delete logs older than 7 days.
-  2. Then delete the oldest logs until the directory is at most 200 MB.
+  2. Then delete the oldest logs until they total at most 200 MB.
+  3. Delete the raw temporary files (`.raw-<pid>-…`) of runs whose process is gone.
+- **Disk use while a command runs** is not capped: the raw output goes to a temporary file and the 20 MB cap applies when the command ends.
 
 ## Output format
 
@@ -334,6 +349,16 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 ```
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
+
+## Changes in 0.3.0 (security review of 0.2.0)
+
+- **The hook rewrites fewer commands.** Comments, command and process substitution, redirects other than `2>&1` and ANSI-C quoting leave the command alone in every mode (§ What it wraps). Before, `npm test # note; rm -rf x` became a wrapped `npm test` followed by an unwrapped `rm`.
+- **`ask` and `deny` rules apply in every mode**, `bypassPermissions` and `RUN_TOOL_HOOK=always` included, and only read-only filters follow a wrapped executor without a rule (§ Permissions). Before, `| awk 'BEGIN{system(…)}'`, `| tee file` and `| sort -o file` passed as filters.
+- **Stopping run stops the command** (CLI signals, MCP cancellation); before, the command kept running in its own process group.
+- **Retention deletes only run-tool's own files**, and now also the raw files of dead runs. Before, any `*.log` older than 7 days in `RUN_TOOL_LOG_DIR` went.
+- **Logs are private** (`0700` directory, `0600` files).
+- **The CLI quotes an argument list.** `run -- printf '%s\n' 'a; b'` used to run `b`.
+- The MCP server reports the package version; `package.json` declares `"os": ["linux", "darwin"]` (the code needs bash and POSIX process groups).
 
 ## Changes after independent review
 

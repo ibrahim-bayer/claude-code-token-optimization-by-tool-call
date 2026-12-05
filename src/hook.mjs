@@ -10,7 +10,8 @@ import path from 'node:path';
 // Claude Code checks permissions against the rewritten command, so a user's
 // `Bash(npm test:*)` rule no longer matches once the command is wrapped. The
 // hook therefore wraps only what the user's own rules already allow (and
-// says `allow` for it), or everything when the mode skips permission checks.
+// says `allow` for it), or, when the mode skips permission checks, whatever
+// no ask or deny rule matches.
 const BYPASS_MODES = new Set(['bypassPermissions']);
 const NEVER_MODES = new Set(['plan']);
 
@@ -40,11 +41,20 @@ const TOOLS = new Set([
 const PIP_LIKE = new Set(['pip', 'pip3']);
 const PY_MODULES = new Set(['pytest', 'unittest', 'pip', 'build', 'mypy', 'ruff', 'black', 'flake8', 'pylint', 'isort', 'tox', 'compileall']);
 
+// A `#` starts a comment only at the start of a word.
+const WORD_BREAK = new Set([' ', '\t', '\n', ';', '&', '|', '(', ')', '<', '>']);
+
 /**
  * Split a shell command into segments on && || ; | & and newlines outside
  * quotes. Returns [{ text, op }] where op is the operator that ends the
- * segment ('' for the last). Returns null for input it will not reason about
- * (heredocs, unbalanced quotes).
+ * segment ('' for the last). Returns null for input it will not reason about:
+ * heredocs, unbalanced quotes, ANSI-C quoting, comments, command or process
+ * substitution, and redirects other than `2>&1`.
+ *
+ * Why the refusals: a wrapped pipeline becomes one quoted argument of `run`,
+ * so Claude Code's permission check no longer sees what is nested in it, and
+ * a comment would swallow the closing quote and let the rest run unwrapped.
+ * A command the hook leaves alone runs exactly as written.
  */
 export function splitSegments(cmd) {
   if (/<<-?\s*['"]?\w/.test(cmd)) return null;
@@ -54,6 +64,7 @@ export function splitSegments(cmd) {
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
     if (q) {
+      if (q === '"' && (c === '`' || (c === '$' && cmd[i + 1] === '('))) return null;
       cur += c;
       if (c === '\\' && q === '"' && i + 1 < cmd.length) cur += cmd[++i];
       else if (c === q) q = null;
@@ -63,7 +74,18 @@ export function splitSegments(cmd) {
       cur += c + cmd[++i];
       continue;
     }
-    if (c === "'" || c === '"' || c === '`') {
+    if (c === '`') return null;
+    if (c === '$' && (cmd[i + 1] === '(' || cmd[i + 1] === "'" || cmd[i + 1] === '"')) return null;
+    if (c === '#' && (i === 0 || WORD_BREAK.has(cmd[i - 1]))) return null;
+    if (c === '<' || c === '>') {
+      if (cmd.startsWith('2>&1', i - 1) && cmd[i - 1] === '2' && (i < 2 || WORD_BREAK.has(cmd[i - 2]))) {
+        cur += '>&1';
+        i += 2;
+        continue;
+      }
+      return null;
+    }
+    if (c === "'" || c === '"') {
       q = c;
       cur += c;
       continue;
@@ -233,10 +255,15 @@ function ruleMatcher(rule) {
 }
 
 /** Read Bash allow/ask/deny rules from the settings files Claude Code loads. */
-export function loadRules({ cwd = process.cwd(), env = process.env, home = os.homedir() } = {}) {
+const MANAGED_SETTINGS = {
+  darwin: '/Library/Application Support/ClaudeCode/managed-settings.json',
+  win32: 'C:\\Program Files\\ClaudeCode\\managed-settings.json',
+};
+
+export function loadRules({ cwd = process.cwd(), env = process.env, home = os.homedir(), platform = process.platform } = {}) {
   const project = env.CLAUDE_PROJECT_DIR || cwd;
   const files = [
-    '/etc/claude-code/managed-settings.json',
+    MANAGED_SETTINGS[platform] ?? '/etc/claude-code/managed-settings.json',
     path.join(home, '.claude', 'settings.json'),
     path.join(project, '.claude', 'settings.json'),
     path.join(project, '.claude', 'settings.local.json'),
@@ -254,22 +281,41 @@ export function loadRules({ cwd = process.cwd(), env = process.env, home = os.ho
   return rules;
 }
 
+// Filters that only read stdin and write stdout: the stages after a wrapped
+// executor that need no allow rule. Anything that can write a file or run a
+// program (awk, sed, find, tee, xargs, sort -o, rg --pre) needs one.
+const SAFE_FILTERS = new Set(['head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'cut', 'tr', 'uniq', 'column', 'nl', 'sort']);
+
+export function isSafeFilter(stage) {
+  const w = words(stage.replace(/\s2>&1$/, ''));
+  if (!SAFE_FILTERS.has(w[0])) return false;
+  const args = w.slice(1);
+  if (w[0] === 'sort') return !args.some((a) => a === '--output' || a.startsWith('--output=') || a.startsWith('--compress-program') || /^-[^-]*o/.test(a));
+  // `uniq IN OUT` writes OUT: only flags and their numeric values
+  if (w[0] === 'uniq') return args.every((a) => a.startsWith('-') || /^\d+$/.test(a));
+  return true;
+}
+
+/** true when a stage of any pipeline matches an ask or deny rule. */
+export function blockedByRules(pipelines, rules) {
+  const block = [...rules.ask, ...rules.deny].map(ruleMatcher).filter(Boolean);
+  return pipelines.some((p) => p.stages.some((stage) => block.some((f) => f(stage.trim()))));
+}
+
 /**
  * true when the user's rules allow every stage of every pipeline and none is
  * asked or denied. The hook's `allow` covers the whole rewritten command, so
- * unwrapped parts must pass too; only `cd` and the filters after a wrapped
+ * unwrapped parts must pass too; only `cd` and safe filters after a wrapped
  * executor (they read its output, nothing else) need no rule.
  */
 export function allowedByRules(pipelines, rules) {
-  const fns = (list) => list.map(ruleMatcher).filter(Boolean);
-  const allow = fns(rules.allow);
-  const block = fns([...rules.ask, ...rules.deny]);
+  if (blockedByRules(pipelines, rules)) return false;
+  const allow = rules.allow.map(ruleMatcher).filter(Boolean);
   return pipelines.every((p) =>
     p.stages.every((stage, k) => {
       const t = stage.trim();
       if (!t) return true;
-      if (block.some((f) => f(t))) return false;
-      if (p.wrap && k > 0) return true;
+      if (p.wrap && k > 0 && isSafeFilter(t)) return true;
       return classifySegment(t) === 'cd' || allow.some((f) => f(t));
     }),
   );
@@ -298,10 +344,15 @@ export function decide(event, opts = {}) {
   const p = plan(input.command, extra);
   if (!p) return null;
 
+  // Rules are read in every mode: once wrapped, a nested command is one quoted
+  // argument that an ask or deny rule no longer matches, so the hook never
+  // wraps what the command as written would be asked or denied for.
+  const rules = typeof opts.rules === 'function' ? opts.rules(event) : opts.rules ?? loadRules({ cwd: event.cwd, env });
   let decision;
-  if (mode === 'always' || BYPASS_MODES.has(pmode)) decision = undefined;
-  else {
-    const rules = typeof opts.rules === 'function' ? opts.rules(event) : opts.rules ?? loadRules({ cwd: event.cwd, env });
+  if (mode === 'always' || BYPASS_MODES.has(pmode)) {
+    if (blockedByRules(p, rules)) return null;
+    decision = undefined;
+  } else {
     if (!allowedByRules(p, rules)) return null;
     decision = 'allow';
   }
