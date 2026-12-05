@@ -20,9 +20,11 @@
 Requires Node.js >= 20. There are no dependencies and nothing to build.
 
 ```bash
-git clone https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call.git
-cd claude-code-token-optimization-by-tool-call && node --test test/
+npm install -g claude-code-token-optimization-by-tool-call   # run-tool, run-tool-hook, run-tool-mcp on PATH
+npm install claude-code-token-optimization-by-tool-call      # as a library (see Library)
 ```
+
+Or from source: `git clone https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call.git && cd claude-code-token-optimization-by-tool-call && node --test test/`.
 
 **Claude Code hook (recommended).** The hook rewrites the agent's own Bash calls, so you need no new tool and no prompt changes. Add this to `~/.claude/settings.json` or the project's `.claude/settings.json`:
 
@@ -30,7 +32,7 @@ cd claude-code-token-optimization-by-tool-call && node --test test/
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node /abs/path/claude-code-token-optimization-by-tool-call/bin/hook.mjs" }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "run-tool-hook" }] }
     ]
   }
 }
@@ -39,13 +41,13 @@ cd claude-code-token-optimization-by-tool-call && node --test test/
 **MCP server** (any MCP-capable agent):
 
 ```bash
-claude mcp add run-tool -- node /abs/path/claude-code-token-optimization-by-tool-call/bin/mcp.mjs
+claude mcp add run-tool -- run-tool-mcp
 ```
 
 **CLI:**
 
 ```bash
-node bin/run.mjs -- npm test
+run-tool -- npm test
 ```
 
 ## What the agent sees (illustrative)

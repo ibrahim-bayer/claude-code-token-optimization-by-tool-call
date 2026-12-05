@@ -21,7 +21,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "prepublishOnly": "node --test test/"
   },
   "engines": {
     "node": ">=20"
@@ -52,5 +53,8 @@
   },
   "bugs": {
     "url": "https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
