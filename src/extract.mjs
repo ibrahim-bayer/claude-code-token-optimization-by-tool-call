@@ -198,13 +198,36 @@ export function longBody(lines, { command = '', budgetChars = DEFAULT_BUDGET } =
 }
 
 export function extract(text, opts = {}) {
-  const { exitCode = 1, command = '', logPath = '', budgetChars = DEFAULT_BUDGET, timedOut = false, showWarning = false, explainSuccess = false } = opts;
+  const { exitCode = 1, command = '', logPath = '', budgetChars = DEFAULT_BUDGET, timedOut = false, showWarning = false, explainSuccess = false, largeOutputBytes = LARGE_OUTPUT_BYTES } = opts;
+  let big = largeOutputLine(text, largeOutputBytes);
+  // The reader needs the log path to read ranges. A failure this large always has
+  // it in its header and an explained success in its line; a bare `0` does not.
+  if (big && logPath && exitCode === 0 && !timedOut && !explainSuccess) big += ` log=${logPath}`;
   if (exitCode === 0 && !timedOut) {
     const ok = explainSuccess ? successLine(text, logPath) : '0';
-    if (!showWarning) return ok;
-    const w = extractWarnings(text, { budgetChars, logPath });
-    return w ? `${ok}\n${w}` : ok;
+    const parts = [ok, big];
+    if (showWarning) parts.push(extractWarnings(text, { budgetChars, logPath }));
+    return parts.filter(Boolean).join('\n');
   }
+  // The line counts toward the budget: the body gets what is left. A tight
+  // budget gets the short form, and none at all when even that leaves no room.
+  if (big && big.length + 1 + MIN_USEFUL > budgetChars) {
+    const b = largeOutput(text, largeOutputBytes);
+    big = `warning: large output: ${kb(b.bytes)} (~${ktok(b.tokens)} tokens)`;
+    if (big.length + 1 + MIN_USEFUL > budgetChars) big = '';
+  }
+  const bodyBudget = big ? budgetChars - big.length - 1 : budgetChars;
+  return withLargeLine(failure(text, { exitCode, command, logPath, budgetChars: bodyBudget, timedOut, showWarning }), big);
+}
+
+// The large-output line goes right under the failure header, where it is seen first.
+function withLargeLine(out, big) {
+  if (!big) return out;
+  const i = out.indexOf('\n');
+  return i === -1 ? `${out}\n${big}` : `${out.slice(0, i)}\n${big}${out.slice(i)}`;
+}
+
+function failure(text, { exitCode, command, logPath, budgetChars, timedOut, showWarning }) {
   const lines = toLines(text);
   const n = lines.length;
   if (isBinary(text)) {
@@ -231,6 +254,42 @@ export function extract(text, opts = {}) {
 }
 
 const FAIL_WARN_SHARE = 0.25;
+
+// Output above this many bytes (cleaned, as written to the log) gets a one-line
+// warning. Claude Code's Bash tool keeps ~30k chars of a result; a log above
+// 100 KB costs ~30k tokens or more to read whole, so the reader should read
+// line ranges, and the command is a candidate for a quieter reporter.
+export const LARGE_OUTPUT_BYTES = 100_000;
+const CHARS_PER_TOKEN = 3.5;
+
+// The threshold from RUN_TOOL_LARGE_OUTPUT_BYTES (0 turns the warning off), else the default.
+export function largeOutputThreshold(env = process.env) {
+  const v = env.RUN_TOOL_LARGE_OUTPUT_BYTES;
+  const n = Number(v);
+  return v !== undefined && v !== '' && Number.isFinite(n) && n >= 0 ? n : LARGE_OUTPUT_BYTES;
+}
+
+// Size of a command's output: bytes, lines and the token estimate of reading it whole.
+export function outputSize(text) {
+  const bytes = Buffer.byteLength(text || '');
+  return { bytes, lines: text ? toLines(text).length : 0, tokens: Math.round((text || '').length / CHARS_PER_TOKEN) };
+}
+
+// null when the output is within the threshold (0 or a non-number turns the check off).
+export function largeOutput(text, threshold = LARGE_OUTPUT_BYTES) {
+  if (!(threshold > 0)) return null;
+  const size = outputSize(text);
+  return size.bytes > threshold ? { ...size, threshold } : null;
+}
+
+const kb = (n) => `${Math.round(n / 1000)} KB`;
+const ktok = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+export function largeOutputLine(text, threshold = LARGE_OUTPUT_BYTES) {
+  const big = largeOutput(text, threshold);
+  if (!big) return '';
+  return `warning: large output: ${kb(big.bytes)}, ${big.lines} lines (over ${kb(threshold)}; ~${ktok(big.tokens)} tokens to read whole). Read line ranges of the log, and consider a quieter command (e.g. --silent, a dot reporter).`;
+}
 
 // An agent that did not call run itself (the hook rewrote its command) reads a
 // bare `0` as the command's own output and goes looking for the real one: say

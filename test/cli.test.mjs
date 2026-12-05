@@ -47,3 +47,17 @@ test('cli: missing command is a usage error', () => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /usage: run/);
 });
+
+test('cli: large output warning, --large-output and its env switch', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-tool-cli-'));
+  const cmd = 'head -c 150000 /dev/zero | tr "\\0" "x" | fold -w 100';
+  let r = cli(['--', cmd], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /^0\nwarning: large output: 15\d KB, 1500 lines .* log=\S+\.log\n$/);
+  r = cli(['--large-output', '0', '--', cmd], dir);
+  assert.equal(r.stdout, '0\n');
+  r = cli(['--large-output', '200000', '--', cmd], dir);
+  assert.equal(r.stdout, '0\n');
+  r = spawnSync(process.execPath, [bin, '--', cmd], { env: { ...process.env, RUN_TOOL_LOG_DIR: dir, RUN_TOOL_LARGE_OUTPUT_BYTES: '0' }, encoding: 'utf8' });
+  assert.equal(r.stdout, '0\n');
+});

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clean, stripAnsi, resolveCR, cutLine } from '../src/clean.mjs';
+import { clean, stripAnsi, resolveCR, cutLine, tailLines, headLines } from '../src/clean.mjs';
 
 test('strips CSI color and cursor sequences', () => {
   assert.equal(stripAnsi('\x1b[31mred\x1b[0m \x1b[1;32mbold green\x1b[39;49m'), 'red bold green');
@@ -33,4 +33,20 @@ test('cutLine cuts long lines at 400 chars with a remainder marker', () => {
   const long = 'a'.repeat(450);
   assert.equal(cutLine(long), 'a'.repeat(400) + '…(+50 chars)');
   assert.equal(cutLine('short'), 'short');
+});
+
+test('GitLab CI section markers are removed, lines stay 1:1', () => {
+  const raw = '\x1b[0Ksection_start:1733400000:step_script\r\x1b[0K\x1b[36;1mExecuting "step_script" stage\x1b[0;m\n$ pnpm test\nFAIL x\n\x1b[0Ksection_end:1733400050:step_script\r\x1b[0K\n\x1b[0Ksection_start:1733400051:cleanup_file_variables[collapsed=true]\r\x1b[0KCleaning up\n';
+  assert.equal(clean(raw), 'Executing "step_script" stage\n$ pnpm test\nFAIL x\n\nCleaning up\n');
+  // not a marker: no 9+ digit time, or no \r after it
+  assert.equal(clean('section_start:12:x\r'), 'section_start:12:x');
+});
+
+test('tailLines and headLines', () => {
+  assert.deepEqual(tailLines('a\nb\nc\n', 2), ['b', 'c']);
+  assert.deepEqual(tailLines(['a', 'b'], 5), ['a', 'b']);
+  assert.deepEqual(tailLines('a\n', 0), []);
+  assert.deepEqual(headLines(['a', 'b', 'c', 'd'], 3), ['a', 'b', '… 2 more lines']);
+  assert.deepEqual(headLines(['a', 'b'], 3), ['a', 'b']);
+  assert.deepEqual(headLines(['a', 'b', 'c'], 2, (k) => `+${k}`), ['a', '+2']);
 });

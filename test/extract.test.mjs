@@ -294,3 +294,29 @@ test('budget property: the body never exceeds the budget (corpus failures)', { s
     assert.ok(bodyOf(out).length <= DEFAULT_BUDGET, `${r.id}: ${bodyOf(out).length}`);
   }
 });
+
+test('large output: one warning line on success and failure, threshold and switch', () => {
+  const big = `${'x'.repeat(99)}\n`.repeat(2000); // 200 KB
+  const ok = extract(big, { exitCode: 0, logPath: '/l/a.log' }).split('\n');
+  assert.equal(ok[0], '0');
+  assert.match(ok[1], /^warning: large output: 200 KB, 2000 lines \(over 100 KB; ~57k tokens to read whole\)\. .* log=\/l\/a\.log$/);
+  // an explained success already names the log
+  const ex = extract(big, { exitCode: 0, logPath: '/l/a.log', explainSuccess: true }).split('\n');
+  assert.equal(ex.length, 2);
+  assert.doesNotMatch(ex[1], /log=/);
+  // failure: right under the header, inside the budget
+  const fail = extract(big, { exitCode: 1, logPath: '/l/a.log' });
+  assert.match(fail.split('\n')[1], /^warning: large output: 200 KB/);
+  assert.ok(bodyOf(fail).length <= 6000);
+  assert.equal(extract(big, { exitCode: 0, largeOutputBytes: 0 }), '0');
+  assert.equal(extract(big, { exitCode: 0, largeOutputBytes: 300_000 }), '0');
+  assert.equal(extract('small\n', { exitCode: 0 }), '0');
+});
+
+test('large output: threshold from the environment', async () => {
+  const { largeOutputThreshold, LARGE_OUTPUT_BYTES } = await import('../src/extract.mjs');
+  assert.equal(largeOutputThreshold({}), LARGE_OUTPUT_BYTES);
+  assert.equal(largeOutputThreshold({ RUN_TOOL_LARGE_OUTPUT_BYTES: '0' }), 0);
+  assert.equal(largeOutputThreshold({ RUN_TOOL_LARGE_OUTPUT_BYTES: '5000' }), 5000);
+  assert.equal(largeOutputThreshold({ RUN_TOOL_LARGE_OUTPUT_BYTES: 'x' }), LARGE_OUTPUT_BYTES);
+});

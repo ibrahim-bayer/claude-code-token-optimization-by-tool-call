@@ -61,6 +61,7 @@ test('mcp: initialize, tools/list, tools/call success and failure, ping, unknown
     assert.equal(tool.inputSchema.properties.command.type, 'string');
     assert.equal(tool.inputSchema.properties.cwd.type, 'string');
     assert.equal(tool.inputSchema.properties.showWarning.type, 'boolean');
+    assert.equal(tool.inputSchema.properties.largeOutputBytes.type, 'number');
     assert.equal(tool.inputSchema.properties.showWarning.default, false);
     assert.equal(tool.inputSchema.properties.timeoutSec.type, 'number');
     assert.equal(tool.inputSchema.properties.timeoutSec.default, 600);
@@ -87,6 +88,11 @@ test('mcp: initialize, tools/list, tools/call success and failure, ping, unknown
 
     const warn = await s.request('tools/call', { name: 'run', arguments: { command: 'echo "warning: slow disk"', showWarning: true } });
     assert.match(warn.result.content[0].text, /^0\nwarnings: 1 \(1 unique\) log=\S+\nL1: warning: slow disk$/);
+
+    const big = await s.request('tools/call', { name: 'run', arguments: { command: 'seq 1 30000', largeOutputBytes: 1000 } });
+    assert.match(big.result.content[0].text, /^0\nwarning: large output: 169 KB, 30000 lines \(over 1 KB; .* log=\S+\.log$/);
+    const off = await s.request('tools/call', { name: 'run', arguments: { command: 'seq 1 30000', largeOutputBytes: 0 } });
+    assert.equal(off.result.content[0].text, '0');
 
     const timeout = await s.request('tools/call', { name: 'run', arguments: { command: 'sleep 30', timeoutSec: 0.5 } });
     assert.equal(timeout.result.isError, true);

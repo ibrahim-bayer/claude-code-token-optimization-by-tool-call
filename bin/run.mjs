@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// run [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] -- <command string>
+// run [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
 // run --last
 import { run, lastLog, DEFAULT_TIMEOUT_SEC } from '../src/exec.mjs';
-import { extract, DEFAULT_BUDGET } from '../src/extract.mjs';
+import { extract, DEFAULT_BUDGET, largeOutputThreshold } from '../src/extract.mjs';
 
-const USAGE = `usage: run [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] -- <command string>
+const USAGE = `usage: run [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
        run --last`;
 
 function fail(msg) {
@@ -12,8 +12,8 @@ function fail(msg) {
   process.exit(2);
 }
 
-export function parseArgs(argv) {
-  const opts = { showWarning: false, explainSuccess: false, cwd: undefined, timeoutSec: DEFAULT_TIMEOUT_SEC, budgetChars: DEFAULT_BUDGET, last: false, command: null };
+export function parseArgs(argv, env = process.env) {
+  const opts = { showWarning: false, explainSuccess: false, cwd: undefined, timeoutSec: DEFAULT_TIMEOUT_SEC, budgetChars: DEFAULT_BUDGET, largeOutputBytes: largeOutputThreshold(env), last: false, command: null };
   let i = 0;
   const num = (name, v) => {
     const n = Number(v);
@@ -32,6 +32,10 @@ export function parseArgs(argv) {
     else if (a === '--cwd') opts.cwd = argv[++i] ?? fail('--cwd needs a directory');
     else if (a === '--timeout') opts.timeoutSec = num('--timeout', argv[++i]);
     else if (a === '--budget') opts.budgetChars = Math.floor(num('--budget', argv[++i]));
+    else if (a === '--large-output') {
+      const v = argv[++i];
+      opts.largeOutputBytes = v === '0' ? 0 : Math.floor(num('--large-output', v));
+    }
     else if (a === '-h' || a === '--help') {
       process.stdout.write(USAGE + '\n');
       process.exit(0);
@@ -63,6 +67,7 @@ async function main() {
     budgetChars: opts.budgetChars,
     showWarning: opts.showWarning,
     explainSuccess: opts.explainSuccess,
+    largeOutputBytes: opts.largeOutputBytes,
   });
   process.stdout.write(out + '\n');
   process.exitCode = r.exitCode;

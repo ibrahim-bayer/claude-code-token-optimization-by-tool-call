@@ -47,8 +47,30 @@ function stripControls(text) {
   return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
 }
 
+// GitLab CI job logs fold their steps with `section_start:<unix time>:<name>[opts]\r`
+// and `section_end:…\r` markers. A marker that ends its line would survive
+// resolveCR (the text before a trailing \r is kept), so remove markers first.
+const CI_SECTION_RE = /section_(?:start|end):\d{9,}:[\w.-]+(?:\[[^\]\n]*\])?\r/g;
+
+export function stripCiMarkers(text) {
+  return text.replace(CI_SECTION_RE, '');
+}
+
 export function clean(text) {
-  return stripControls(resolveCR(stripAnsi(text)));
+  return stripControls(resolveCR(stripCiMarkers(stripAnsi(text))));
+}
+
+// Last n lines of a text or a line array.
+export function tailLines(textOrLines, n) {
+  const lines = typeof textOrLines === 'string' ? toLines(textOrLines) : textOrLines;
+  return n > 0 ? lines.slice(-n) : [];
+}
+
+// At most max lines: the first max-1 and one `more(k)` line for the k left out.
+export function headLines(lines, max, more = (k) => `… ${k} more lines`) {
+  if (lines.length <= max) return lines;
+  const keep = Math.max(0, max - 1);
+  return [...lines.slice(0, keep), more(lines.length - keep)];
 }
 
 export const MAX_LINE = 400;

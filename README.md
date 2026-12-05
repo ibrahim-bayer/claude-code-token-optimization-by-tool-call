@@ -107,7 +107,7 @@ The results are reported in full, including the parts that did not go our way.
 ## CLI
 
 ```
-node bin/run.mjs [--show-warning] [--cwd DIR] [--timeout SEC] [--budget CHARS] -- <command string>
+node bin/run.mjs [--show-warning] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
 node bin/run.mjs --last          # print the path of the latest log
 ```
 
@@ -147,6 +147,20 @@ L398-L412:
 
 To read more of the log, ask for a line range (`sed -n '180,230p' <log>`) rather than the whole file.
 
+### Large output warning
+
+When the cleaned output is bigger than 100 KB, the result gets one more line, on success and on failure:
+
+```
+$ node bin/run.mjs -- pnpm test
+0
+warning: large output: 412 KB, 8210 lines (over 100 KB; ~118k tokens to read whole). Read line ranges of the log, and consider a quieter command (e.g. --silent, a dot reporter). log=/home/me/.cache/run-tool/logs/…-pnpm-test.log
+```
+
+- **Why 100 KB:** a log that size costs ~30k tokens or more to read whole, and Claude Code's Bash tool keeps only ~30k chars of a result. The warning tells the reader to read ranges, and tells the user the command is noisy.
+- **Where it goes:** on success, under the `0` line (with the log path, unless that line already names it). On failure, right under the header. On failure it counts toward the budget; with a very small budget it shortens to `warning: large output: 412 KB (~118k tokens)`, or is left out.
+- **Threshold:** `--large-output BYTES`, the `RUN_TOOL_LARGE_OUTPUT_BYTES` env var, or the MCP argument `largeOutputBytes`. `0` turns it off. The exit code never changes.
+
 ## MCP server
 
 `bin/mcp.mjs` is a stdio MCP server (JSON-RPC 2.0, one message per line, protocol `2025-06-18`), written by hand with no SDK. It exposes one tool, `run`:
@@ -157,6 +171,7 @@ To read more of the log, ask for a line range (`sed -n '180,230p' <log>`) rather
 | `cwd` | string | no | |
 | `showWarning` | boolean | no | `false` |
 | `timeoutSec` | number | no | `600` |
+| `largeOutputBytes` | number | no | `100000` (`0` = off) |
 
 It returns `{content:[{type:"text", text}], isError: exit !== 0}`.
 
@@ -184,7 +199,7 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node /abs/path/claude-code-token-optimization-by-tool-call/bin/hook.mjs" }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node /path/to/run-tool/bin/hook.mjs" }] }
     ]
   }
 }
@@ -221,12 +236,37 @@ Claude Code checks permissions against the **rewritten** command (`node …/run.
   - `RUN_TOOL_HOOK=always` wraps without a permission decision. Use it only where your permission setup already allows the rewritten command.
   - `RUN_TOOL_HOOK_EXTRA=<regex>` marks more commands as executors, e.g. `^\./scripts/ci\.sh`.
 
+## Library
+
+Other tools import the same pieces instead of keeping their own ANSI regex or tail logic:
+
+```js
+import { clean, tailLines, headLines, extract, largeOutput, run } from 'claude-code-token-optimization-by-tool-call';
+
+const text = clean(rawCiLog);                 // ANSI, CI markers, \r redraws, control chars
+const last120 = tailLines(text, 120);         // the last 120 lines
+const shown = headLines(lines, 60, (k) => `… ${k} more lines in the log`);
+const big = largeOutput(text);                // null, or { bytes, lines, tokens, threshold }
+const summary = extract(text, { exitCode: 1, logPath });
+```
+
+| Export | What it does |
+|---|---|
+| `clean(text)` | strip ANSI and CI markers, resolve `\r`, drop control chars; lines stay 1:1 |
+| `stripAnsi`, `stripCiMarkers`, `resolveCR`, `toLines`, `cutLine` | the steps of `clean`, and line splitting |
+| `tailLines(textOrLines, n)` | the last `n` lines |
+| `headLines(lines, max, more?)` | at most `max` lines, the last one saying how many were left out |
+| `extract(text, opts)` | the run result text (`0`, or the failure extract) |
+| `outputSize(text)`, `largeOutput(text, threshold?)`, `largeOutputLine`, `largeOutputThreshold(env)` | the large-output check |
+| `run(command, opts)` | spawn, time out, write the cleaned log; returns `{ exitCode, timedOut, logPath, text, lines }` |
+| `hookDecision(event, opts)` | the hook's decision, for a host with its own hook runner |
+
 ## Logs
 
 - **Location:** `$RUN_TOOL_LOG_DIR`, or `~/.cache/run-tool/logs/` when that is unset.
 - **File name:** `<YYYYMMDDTHHMMSS>-<pid>-<slug>.log`, where the slug comes from the first 40 chars of the command.
 - **`last`:** a file in the same directory that holds the latest log path.
-- **Contents:** the *cleaned* output. ANSI escapes are stripped and `\r` progress redraws are resolved. Lines are never collapsed or cut, so line N of the file is exactly what the extract calls `L<N>`.
+- **Contents:** the *cleaned* output. ANSI escapes and GitLab CI `section_start`/`section_end` markers are stripped, and `\r` progress redraws are resolved. Lines are never collapsed or cut, so line N of the file is exactly what the extract calls `L<N>`.
 - **Cap:** when the cleaned output exceeds 20 MB, the log keeps the first 2 MB and the last 18 MB, with one marker line in between: `[run-tool: log capped, N lines (B bytes) omitted here; line numbers below are shifted]`.
   - **Line numbers after the marker shift:** `L<N>` still matches line N of the *file*, but no longer matches the command's original line N.
   - The extract is computed from the capped text, so its references stay consistent with the file.

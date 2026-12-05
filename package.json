@@ -1,22 +1,56 @@
 {
   "name": "claude-code-token-optimization-by-tool-call",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cut Claude Code and AI coding agent token usage: a Claude Code hook, MCP server and CLI that returns one line for passing tests and builds, and a deterministic error extract for failures.",
   "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "run-tool": "bin/run.mjs",
     "run-tool-hook": "bin/hook.mjs",
     "run-tool-mcp": "bin/mcp.mjs"
   },
-  "files": ["bin", "src", "README.md", "SPEC.md", "LICENSE"],
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "SPEC.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "node --test test/"
   },
-  "engines": { "node": ">=20" },
-  "keywords": ["claude-code", "claude", "anthropic", "mcp", "mcp-server", "hooks", "token-optimization", "context-window", "llm", "ai-coding-agent", "developer-tools", "cli", "jest", "eslint", "typescript"],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "claude-code",
+    "claude",
+    "anthropic",
+    "mcp",
+    "mcp-server",
+    "hooks",
+    "token-optimization",
+    "context-window",
+    "llm",
+    "ai-coding-agent",
+    "developer-tools",
+    "cli",
+    "jest",
+    "eslint",
+    "typescript"
+  ],
   "author": "ibrahim-bayer <ibrahimbayer@gmail.com>",
   "license": "MIT",
   "homepage": "https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call#readme",
-  "repository": { "type": "git", "url": "git+https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call.git" },
-  "bugs": { "url": "https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call/issues" }
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ibrahim-bayer/claude-code-token-optimization-by-tool-call/issues"
+  }
 }
