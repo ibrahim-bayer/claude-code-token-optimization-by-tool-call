@@ -104,7 +104,7 @@ The results are reported in full, including the parts that did not go our way.
 | Use it | Don't use it |
 |---|---|
 | commands where only pass/fail matters: tests, builds, installs, lint, typecheck, formatters, `git commit/push/fetch/rebase/worktree`, deploys, migrations | reading files or searching code (`cat`, `grep`, `sed`, `head`, `git diff/log/show`) |
-| | commands whose stdout is the data you need (`curl` GET bodies, `kubectl get`, `ls`, `jq`) |
+| | commands whose stdout is the data you need (`curl` GET bodies, `kubectl get`, `ls`, `jq`, `--help`, `--json` output, logs), even when they exit 0 |
 
 ## CLI
 
@@ -215,8 +215,12 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
 ### What it wraps
 
 - **Pipelines are wrapped one at a time.** In `cd app && npm ci && npm test 2>&1 | tail -40; git log -1`, only `npm ci` and `npm test 2>&1 | tail -40` go through run. The `cd` and the `git log` stay in the outer shell.
-- **A wrapped pipeline:** it starts with an executor (test runner, build, install, lint, typecheck, formatter, git write, docker build, …), and every later stage is a filter (`tail`, `grep`, `head`, …). Under run's pipefail, the executor's exit code decides the result.
-- **Never wrapped:** reads (`cat`, `grep`, `git diff`), unknown programs (`node script.js`, `curl`), and `run_in_background`.
+- **A wrapped pipeline:** it starts with an executor (test runner, build, install, lint, typecheck, formatter, git write, docker build, …), and every later stage is a filter that reads its input to the end (`tail`, `grep`, `wc`, …). Under run's pipefail, the executor's exit code decides the result. A filter that can stop early (`head`, `grep -q`, `grep -m`, `grep -l`, `sed …q`, `awk …exit`) leaves the pipeline unwrapped: the executor would then die of SIGPIPE, and pipefail would report a pass as exit 141.
+- **Never wrapped:** reads (`cat`, `grep`, `git diff`, `git log`, `git status`, and the listing forms `git stash list|show`, `git worktree list`, `git submodule status`, `git tag`, `git tag -l`), unknown programs (`node script.js`, `curl`), and `run_in_background`.
+- **Never wrapped either: output that is the record you asked for**, even from an executor, because exit 0 still carries the payload:
+  - help and version: `--help`, `-h`, `--version`, or a `help` subcommand or target (`make help`, `go help test`);
+  - machine-readable output: `--json`, `--format json`, `-f json`, `--reporter=json`, `--message-format=json` and the like;
+  - logs: a `log`/`logs` subcommand, script or target among the leading words (`pnpm logs`, `npm run logs`, `pnpm dev:logs`, `docker compose logs`).
 - **The whole command is left alone** when it has:
   - a `&`;
   - a heredoc;
@@ -229,7 +233,7 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
 
   A wrapped pipeline runs in a new bash and could not see shell state. The rest is refused because a wrapped pipeline becomes one quoted argument of run: a comment would swallow its closing quote and let the rest of the line run unwrapped, and a permission rule can no longer see what is nested inside it. A command the hook leaves alone runs exactly as written and goes through Claude Code's normal permission check.
 - **Output on success:** the hook passes `--explain-success`, so a success prints one line: `0 (exit 0; N lines of output hidden by run-tool; log=…)`. With a bare `0`, an agent that never asked for run took the `0` as the command's own output. It went looking for the real output: it re-ran installs and inspected the package-manager binary.
-- **Timeout:** the Bash tool's `timeout` (default 120 s) becomes `--timeout` minus 5 s, so run kills its process group before the Bash tool gives up. When one command has several wrapped pipelines, each gets that limit on its own. So a long first pipeline can still leave the Bash tool's limit to cut off a later one.
+- **Timeout:** the Bash tool's `timeout` becomes `--timeout` minus 5 s. Without one, the hook uses `BASH_DEFAULT_TIMEOUT_MS` (else 120 s), and caps a given `timeout` at `BASH_MAX_TIMEOUT_MS` (else 600 s), as the Bash tool does. run kills its process group before the Bash tool gives up. When one command has several wrapped pipelines, each gets that limit on its own. So a long first pipeline can still leave the Bash tool's limit to cut off a later one.
 
 ### Permissions
 
@@ -241,8 +245,8 @@ Claude Code checks permissions against the **rewritten** command (`node …/run.
 | `plan` | does nothing |
 | any other mode | wraps only when your settings files allow every stage of the whole command and no `ask` or `deny` rule matches any stage; it then returns `allow`, otherwise it leaves the command alone |
 
-- **Stages that need no rule:** `cd`, and these filters after a wrapped executor: `head`, `tail`, `grep`, `egrep`, `fgrep`, `wc`, `cut`, `tr`, `uniq` (flags only), `column`, `nl`, `sort` (without `-o`, `--output` or `--compress-program`). A stage that can write a file or run a program (`awk`, `sed`, `find`, `tee`, `xargs`, …) needs its own allow rule, like any other command.
-- **Why `ask` and `deny` count in every mode:** once a command is wrapped, the original is one quoted argument of `node …/run.mjs`, and a rule such as `Bash(rm:*)` no longer matches what is nested in it. So the hook never wraps a command that a rule would ask or deny as written.
+- **Stages that need no rule:** `cd`, and these filters after a wrapped executor when they read only its output: `head`, `tail`, `grep`, `egrep`, `fgrep`, `wc`, `cut`, `tr`, `uniq`, `column`, `nl`, `sort`. A file operand (`tail /etc/passwd`, `grep x file`), a flag that reads a file or a directory (`grep -f`, `grep -r`, `wc --files0-from`) or writes one (`sort -o`, `sort -T`) makes the stage need its own rule. So does a stage that can write a file or run a program (`awk`, `sed`, `find`, `tee`, `xargs`, …), like any other command.
+- **Why `ask` and `deny` count in every mode:** once a command is wrapped, the original is one quoted argument of `node …/run.mjs`, and a rule such as `Bash(rm:*)` no longer matches what is nested in it. So the hook does not wrap a command that a rule would ask or deny as written. It tests each stage in several forms: as written, with extra spaces collapsed, without a trailing `2>&1`, and without env assignments and wrappers (`env`, `time`, `nice`, `command`, `nohup`, `stdbuf`, `timeout N`, `git -C dir`, `pnpm --filter x`). A rule `Bash(git push:*)` therefore also keeps `git  push`, `GIT_TRACE=1 git push` and `timeout 60 git push` unwrapped. Matching more forms can only leave a command unwrapped, never wrap one.
 - **What the hook reads:** the managed settings (`/etc/claude-code/` on Linux, `/Library/Application Support/ClaudeCode/` on macOS), the user settings, and the project's `settings.json` and `settings.local.json`. Rules given only on the command line (`--allowedTools`, `--disallowedTools`) are invisible to it: with them, keep the hook off or use settings files.
 - **Switches:**
   - `RUN_TOOL_HOOK=off` disables the hook.
@@ -349,6 +353,15 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 ```
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
+
+## Changes in 0.3.1 (review of 0.3.0)
+
+- **A multi-line command no longer breaks.** A blank line, or a line break after `&&`, `||`, `|` or `;`, rewrote to `a && ; b`, a bash syntax error, so the command did not run at all.
+- **`ask` and `deny` rules match more forms of a stage**: extra spaces, env assignments and wrappers no longer let a denied command through as a wrapped one (§ Permissions).
+- **The timeout follows `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS`.** A raised Bash default used to be cut to 115 s.
+- **`| head`, `| grep -q` and other early-exit filters leave the pipeline unwrapped.** Under pipefail a passing `npm test | head -50` reported exit 141.
+- **A filter with a file operand needs its own rule.** `npm test | tail /etc/passwd` used to pass on the `npm` rule alone.
+- **Help, version, JSON and log output is never wrapped** (§ What it wraps), nor the listing forms of git write commands (`git stash list`, `git worktree list`, `git tag -l`): there the stdout is the answer, not noise.
 
 ## Changes in 0.3.0 (security review of 0.2.0)
 

@@ -175,7 +175,7 @@ test('security: an ask or deny rule on any stage keeps the command unwrapped in 
 
 test('security: safe filters, `2>&1`, `|&` and quoted `#` or `>` still wrap', () => {
   const d = (c) => decide(ev(c), { runPath: RUN, rules: REVIEW_RULES, env: {} });
-  for (const c of ['npm test 2>&1 | tail -40', 'npm test |& grep -n FAIL | head -5', 'npm test | sort | uniq -c | sort -rn', 'npm test | wc -l', "npm test -- -t 'fix #12 > b'", 'npm test -- -t "issue #3"', 'npm test -- --grep=a#b'])
+  for (const c of ['npm test 2>&1 | tail -40', 'npm test |& grep -n FAIL | tail -5', 'npm test | sort | uniq -c | sort -rn', 'npm test | wc -l', "npm test -- -t 'fix #12 > b'", 'npm test -- -t "issue #3"', 'npm test -- --grep=a#b'])
     assert.ok(d(c), c);
   // a filter that can write or run code needs its own allow rule
   assert.ok(decide(ev('npm test | sed -n 1p'), { runPath: RUN, rules: { ...REVIEW_RULES, allow: [...REVIEW_RULES.allow, 'Bash(sed:*)'] }, env: {} }));

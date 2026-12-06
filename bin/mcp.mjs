@@ -12,7 +12,7 @@ export const TOOL = {
   description: [
     'Run a shell command and get back only what matters: `0` on success, or on failure a short deterministic extract of the error with L<n> line ranges into the full log on disk.',
     'Use for commands where only pass/fail matters: tests, builds, installs, lint, typecheck, formatters, git commit/push/fetch/rebase/worktree, deploys, migrations.',
-    'Do not use to read files or search code (cat, grep, sed, head, git diff/log/show), or when the stdout is the data you need (curl GET bodies, kubectl get, ls, jq): use the normal shell for those.',
+    'Do not use to read files or search code (cat, grep, sed, head, git diff/log/show), or when the stdout is the data you need (curl GET bodies, kubectl get, ls, jq, --help, --json output, logs): use the normal shell for those.',
     "On failure, read more of the log by line range (sed -n 'A,Bp' <log>), never the whole log.",
   ].join(' '),
   inputSchema: {

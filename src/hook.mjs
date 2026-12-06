@@ -96,6 +96,13 @@ export function splitSegments(cmd) {
     else if (c === '|' && cmd[i + 1] === '&') op = '|&';
     else if (c === '&' && (cmd[i + 1] === '>' || cmd[i - 1] === '>' || cmd[i - 1] === '<')) op = null;
     else if (c === ';' || c === '|' || c === '&' || c === '\n') op = c;
+    // A newline with nothing before it is a blank line, or the line break bash
+    // allows after `&&`, `||`, `|` and `;`: the operator already ended the
+    // segment, so an empty `;` segment here would rewrite to `a && ; b`.
+    if (op === '\n' && !cur.trim()) {
+      cur = '';
+      continue;
+    }
     if (op) {
       segs.push({ text: cur.trim(), op });
       cur = '';
@@ -153,6 +160,36 @@ export function programOf(seg) {
   return w;
 }
 
+// Asked for the output itself, even from an executor: help and version text,
+// machine-readable output (`--json`, `--format json`, `--reporter=json`), and
+// log records (`docker compose logs`, `pnpm logs`, `make log`).
+const RECORD_FLAGS = new Set(['--help', '-h', '--version']);
+const JSON_FLAG = /^--json(=|$)|^--?[\w-]*(format|reporter|output)[\w-]*=(\w+[-:])?json/i;
+const JSON_VALUE_FLAG = /^(--?[\w-]*(format|reporter|output)[\w-]*|-o|-f)$/i;
+
+export function asksForRecords(w) {
+  if (w.some((x) => RECORD_FLAGS.has(x) || JSON_FLAG.test(x))) return true;
+  if (w.some((x, i) => i > 0 && /^json/i.test(x) && JSON_VALUE_FLAG.test(w[i - 1]))) return true;
+  // a `help` or `log`/`logs` subcommand, script or target among the leading words
+  // (only up to the first flag: `npm test -- -t log` is a test filter, not a log)
+  const leading = [];
+  for (const x of w.slice(1, 4)) {
+    if (x.startsWith('-')) break;
+    leading.push(x);
+  }
+  return leading.some((x) => x === 'help' || /(^|:)logs?$/.test(x));
+}
+
+// A listing form of a git write command: `git stash list|show`, `git worktree
+// list`, `git submodule status`, and `git tag` with no name or with -l/-n/--list.
+function gitListing(w) {
+  const [, a, b] = w;
+  if (['list', 'show', 'status', 'summary'].includes(b)) return true;
+  if (a !== 'tag') return false;
+  const args = w.slice(2);
+  return args.some((x) => /^(-l|--list|-n\d*|--contains|--no-contains|--points-at|--merged|--no-merged)(=|$)/.test(x)) || !args.some((x) => !x.startsWith('-'));
+}
+
 /** 'exec' | 'read' | 'cd' | 'wrapped' | 'other' for one segment. */
 export function classifySegment(seg, extra = null) {
   const w = programOf(seg);
@@ -160,9 +197,10 @@ export function classifySegment(seg, extra = null) {
   if (!p) return 'other';
   if (p === 'cd' || p === 'pushd') return 'cd';
   if (/(^|\/)run\.mjs$/.test(p) || /(^|\/)run\.mjs$/.test(a ?? '') || p === 'run-tool') return 'wrapped';
+  if (asksForRecords(w)) return 'read';
   if (extra && extra.test(seg.trim())) return 'exec';
   if (READ_PROGRAMS.has(p)) return 'read';
-  if (p === 'git') return GIT_WRITE.has(a) ? 'exec' : 'read';
+  if (p === 'git') return GIT_WRITE.has(a) && !gitListing(w) ? 'exec' : 'read';
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(p)) {
     if (!a) return p === 'yarn' ? 'exec' : 'other';
     if (PM_READ.has(a)) return 'read';
@@ -190,9 +228,39 @@ export function classifySegment(seg, extra = null) {
 const SHELL_STATE =
   /^(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=\S*\s*$|[A-Za-z_][A-Za-z0-9_]*=(?:\$\(|`|'|")|(?:export|local|declare|typeset|readonly|unset|set|shopt|source|\.|alias|trap|read|eval|exec|function|for|while|until|if|then|else|elif|do|done|fi|case|esac|select)\b|[({}]|\w+\s*\(\)\s*\{?)/;
 
+/**
+ * false for a filter that can stop reading before its input ends (`head`,
+ * `grep -q`, `grep -m 1`, `sed 5q`, `awk '{exit}'`). Unwrapped, such a
+ * pipeline exits with the filter's 0; under run's pipefail the executor's
+ * SIGPIPE (141) or EPIPE failure would turn a pass into a failure.
+ */
+export function readsToEnd(stage) {
+  const w = words(stage.replace(/\s2>&1$/, ''));
+  const [p, ...args] = w;
+  if (p === 'head') return false;
+  if (['grep', 'egrep', 'fgrep', 'rg'].includes(p))
+    return !args.some((a) => /^--(quiet|silent|max-count|files-with(out)?-match(es)?)\b/.test(a) || /^-[^-]*[qmlL]/.test(a));
+  if (p === 'sed') return !args.some((a) => !a.startsWith('-') && /(^|[;}\s\d$/])[qQ](\s|;|}|\d|$)/.test(a));
+  if (p === 'awk' || p === 'gawk') return !args.some((a) => /\bexit\b/.test(a));
+  return true;
+}
+
 const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 const DEFAULT_BASH_TIMEOUT_MS = 120000;
+const MAX_BASH_TIMEOUT_MS = 600000;
 const TIMEOUT_MARGIN_SEC = 5;
+
+/**
+ * The Bash tool's limit for this call: the call's own `timeout`, else
+ * BASH_DEFAULT_TIMEOUT_MS, else 120 s; a call's `timeout` is capped at
+ * BASH_MAX_TIMEOUT_MS (else 600 s, or the default when that is higher).
+ */
+export function bashTimeoutMs(requested, env = process.env) {
+  const pos = (v) => (Number(v) > 0 ? Number(v) : 0);
+  const dflt = pos(env.BASH_DEFAULT_TIMEOUT_MS) || DEFAULT_BASH_TIMEOUT_MS;
+  const max = pos(env.BASH_MAX_TIMEOUT_MS) || Math.max(MAX_BASH_TIMEOUT_MS, dflt);
+  return pos(requested) ? Math.min(pos(requested), max) : dflt;
+}
 
 /**
  * Plan for one command: the pipelines it is made of, each with `wrap` set
@@ -230,7 +298,7 @@ export function plan(command, extra = null) {
   });
   for (const p of pipelines) {
     p.text = p.stages.join(' | ');
-    p.wrap = p.kinds[0] === 'exec' && p.kinds.slice(1).every((k) => k === 'read');
+    p.wrap = p.kinds[0] === 'exec' && p.kinds.slice(1).every((k) => k === 'read') && p.stages.slice(1).every(readsToEnd);
   }
   if (!pipelines.some((p) => p.wrap)) return null;
   return pipelines;
@@ -286,20 +354,74 @@ export function loadRules({ cwd = process.cwd(), env = process.env, home = os.ho
 // program (awk, sed, find, tee, xargs, sort -o, rg --pre) needs one.
 const SAFE_FILTERS = new Set(['head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'cut', 'tr', 'uniq', 'column', 'nl', 'sort']);
 
+// Per filter: flags whose value is the next word, flags refused outright
+// (they read a file, recurse into a directory or write one), and how many
+// operands are not files (grep's pattern, tr's sets). Any other operand is a
+// file: the filter would then read more than the executor's output.
+const FILTER_ARGS = {
+  head: { value: ['-n', '-c', '--lines', '--bytes'], operands: 0 },
+  tail: { value: ['-n', '-c', '--lines', '--bytes', '-s', '--sleep-interval', '--pid'], operands: 0 },
+  grep: { value: ['-e', '--regexp', '-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context', '--color', '--colour', '--label'], refuse: /^(-[^-]*[frRd]|--(file|recursive|dereference-recursive|directories|devices|include|exclude|exclude-dir|exclude-from)\b)/, operands: 1 },
+  wc: { value: [], refuse: /^--files0-from/, operands: 0 },
+  cut: { value: ['-d', '-f', '-b', '-c', '--delimiter', '--fields', '--bytes', '--characters', '--output-delimiter'], operands: 0 },
+  tr: { value: [], operands: 2 },
+  uniq: { value: ['-f', '-s', '-w', '--skip-fields', '--skip-chars', '--check-chars'], operands: 0 },
+  column: { value: ['-s', '-c', '-o', '--separator', '--output-width', '--output-separator', '-N', '--table-columns'], operands: 0 },
+  nl: { value: ['-b', '-d', '-f', '-h', '-i', '-l', '-n', '-s', '-v', '-w'], operands: 0 },
+  sort: { value: ['-k', '-t', '-S', '--key', '--field-separator', '--buffer-size'], refuse: /^(-[^-]*[oT]|--(output|compress-program|temporary-directory|files0-from|random-source)\b)/, operands: 0 },
+};
+FILTER_ARGS.egrep = FILTER_ARGS.grep;
+FILTER_ARGS.fgrep = FILTER_ARGS.grep;
+
 export function isSafeFilter(stage) {
   const w = words(stage.replace(/\s2>&1$/, ''));
-  if (!SAFE_FILTERS.has(w[0])) return false;
+  const spec = FILTER_ARGS[w[0]];
+  if (!SAFE_FILTERS.has(w[0]) || !spec) return false;
   const args = w.slice(1);
-  if (w[0] === 'sort') return !args.some((a) => a === '--output' || a.startsWith('--output=') || a.startsWith('--compress-program') || /^-[^-]*o/.test(a));
-  // `uniq IN OUT` writes OUT: only flags and their numeric values
-  if (w[0] === 'uniq') return args.every((a) => a.startsWith('-') || /^\d+$/.test(a));
-  return true;
+  let operands = 0;
+  let patternGiven = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-') continue; // stdin
+    if (a === '--') {
+      operands += args.length - i - 1;
+      break;
+    }
+    if (a.startsWith('-') && a !== '-') {
+      if (spec.refuse?.test(a)) return false;
+      if (spec.value.includes(a)) {
+        if (a === '-e' || a === '--regexp') patternGiven = true;
+        i++;
+      } else if (/^--regexp=/.test(a) || (/^-e./.test(a) && w[0].endsWith('grep'))) patternGiven = true;
+      continue;
+    }
+    operands++;
+  }
+  const allowed = w[0].endsWith('grep') && patternGiven ? 0 : spec.operands;
+  return operands <= allowed;
+}
+
+// The forms of a stage an ask or deny rule is tested against. Claude Code may
+// match a rule after dropping env assignments, wrappers (`timeout 60`, `env`,
+// `nice`) or extra spaces; the hook cannot see its matcher, so it blocks when
+// any of these forms matches. Blocking only means the command runs unwrapped.
+function ruleForms(stage) {
+  const t = stage.trim();
+  const noFd = t.replace(/\s+2>&1$/, '');
+  const forms = new Set([t, noFd, noFd.replace(/\s+/g, ' ')]);
+  const w = programOf(noFd);
+  if (w.length) forms.add(w.join(' '));
+  // programOf drops `git -C dir`, `pnpm --filter x`; keep the unstripped words too
+  const bare = words(noFd);
+  while (bare.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(bare[0]) || ['env', 'time', 'nice', 'command', 'nohup', 'stdbuf'].includes(bare[0]))) bare.shift();
+  if (bare.length) forms.add(bare.join(' '));
+  return [...forms];
 }
 
 /** true when a stage of any pipeline matches an ask or deny rule. */
 export function blockedByRules(pipelines, rules) {
   const block = [...rules.ask, ...rules.deny].map(ruleMatcher).filter(Boolean);
-  return pipelines.some((p) => p.stages.some((stage) => block.some((f) => f(stage.trim()))));
+  return pipelines.some((p) => p.stages.some((stage) => ruleForms(stage).some((form) => block.some((f) => f(form)))));
 }
 
 /**
@@ -357,7 +479,7 @@ export function decide(event, opts = {}) {
     decision = 'allow';
   }
 
-  const bashMs = Number(input.timeout) > 0 ? Number(input.timeout) : DEFAULT_BASH_TIMEOUT_MS;
+  const bashMs = bashTimeoutMs(input.timeout, env);
   const timeoutSec = Math.max(1, Math.floor(bashMs / 1000) - TIMEOUT_MARGIN_SEC);
   const runPath = opts.runPath;
   const command = p
