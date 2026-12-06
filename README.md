@@ -217,6 +217,11 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
 - **Pipelines are wrapped one at a time.** In `cd app && npm ci && npm test 2>&1 | tail -40; git log -1`, only `npm ci` and `npm test 2>&1 | tail -40` go through run. The `cd` and the `git log` stay in the outer shell.
 - **A wrapped pipeline:** it starts with an executor (test runner, build, install, lint, typecheck, formatter, git write, docker build, …), and every later stage is a filter that reads its input to the end (`tail`, `grep`, `wc`, …). Under run's pipefail, the executor's exit code decides the result. A filter that can stop early (`head`, `grep -q`, `grep -m`, `grep -l`, `sed …q`, `awk …exit`) leaves the pipeline unwrapped: the executor would then die of SIGPIPE, and pipefail would report a pass as exit 141.
 - **Never wrapped:** reads (`cat`, `grep`, `git diff`, `git log`, `git status`, and the listing forms `git stash list|show`, `git worktree list`, `git submodule status`, `git tag`, `git tag -l`), unknown programs (`node script.js`, `curl`), and `run_in_background`.
+- **What counts as an executor** is narrower than "a build tool was named", because a script or target can just as well print data or serve forever:
+  - a runner of another program (`npx`, `pnpm exec`, `pnpm dlx`, `bunx`, `uv run`, `poetry run`, `bundle exec`) counts as what it runs: `npx tsc` is wrapped, `npx tsx script.ts` is not;
+  - a package-manager script (`npm run x`, `pnpm x`) or a task-runner target (`make`, `gradle`, `mvn`, `nx`, `turbo`, `lerna`, `bazel`, `rake`, `sbt`) is wrapped when its name contains a work word: `test`, `build`, `lint`, `typecheck`, `check`, `format`, `compile`, `install`, `ci`, `e2e`, `migrate`, `deploy`, `generate`, … (`test:unit`, `check-types`, `build:libs`, `ktlintCheck`). `pnpm dev`, `npm start`, `pnpm db:dump`, `make print-vars`, `gradle dependencies` and `mvn dependency:tree` are not. A task runner with no target runs its default one and is wrapped;
+  - tools with a server, watch or data mode are wrapped only for their work: `next build` but not `next dev`, `vite build` but not `vite`, `prettier --check|--write` but not `prettier file`, `go mod tidy` but not `go mod graph`, `uv pip install` but not `uv pip list`. Any `--watch` (and `tsc -w`) leaves the command alone;
+  - `RUN_TOOL_HOOK_EXTRA` still marks anything else as an executor.
 - **Never wrapped either: output that is the record you asked for**, even from an executor, because exit 0 still carries the payload:
   - help and version: `--help`, `-h`, `--version`, or a `help` subcommand or target (`make help`, `go help test`);
   - machine-readable output: `--json`, `--format json`, `-f json`, `--reporter=json`, `--message-format=json` and the like;
@@ -361,6 +366,7 @@ The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@
 - **The timeout follows `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS`.** A raised Bash default used to be cut to 115 s.
 - **`| head`, `| grep -q` and other early-exit filters leave the pipeline unwrapped.** Under pipefail a passing `npm test | head -50` reported exit 141.
 - **A filter with a file operand needs its own rule.** `npm test | tail /etc/passwd` used to pass on the `npm` rule alone.
+- **Data scripts, servers and watch modes are no longer wrapped.** `npx tsx script.ts`, `pnpm db:dump`, `make print-vars`, `go mod graph`, `next dev` and `tsc --watch` used to be hidden behind the success line; only pass/fail work is wrapped now (§ What it wraps).
 - **Help, version, JSON and log output is never wrapped** (§ What it wraps), nor the listing forms of git write commands (`git stash list`, `git worktree list`, `git tag -l`): there the stdout is the answer, not noise.
 
 ## Changes in 0.3.0 (security review of 0.2.0)

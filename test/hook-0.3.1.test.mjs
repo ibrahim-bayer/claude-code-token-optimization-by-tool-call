@@ -82,3 +82,14 @@ test('help, version, JSON and log output is the record asked for: never wrapped'
   // RUN_TOOL_HOOK_EXTRA does not override a request for records
   assert.equal(classifySegment('./scripts/ci.sh --help', /^\.\/scripts\/ci\.sh/), 'read');
 });
+
+test('only pass/fail work is exec: data scripts, servers and watch modes are left alone', () => {
+  const exec = ['npx tsc --noEmit', 'npx -y prettier --check .', 'pnpm exec jest', 'npx prisma migrate deploy', 'npm run build', 'npm test', 'pnpm typecheck', 'pnpm check-types', 'pnpm build:libs', 'pnpm run db:migrate', 'pnpm --filter web test:unit', 'yarn', 'yarn workspace web build', 'bun test', 'make', 'make -j4', 'make -C be test', 'timeout 60 make', 'go mod tidy', 'go test ./...', 'next build', 'vite build', 'vitest', 'prettier --write .', './gradlew build', './gradlew ktlintCheck', 'mvn clean install', 'nx affected -t test', 'nx run app:build', 'turbo run build', 'bazel test //...', 'uv run pytest -q', 'uv pip install x', 'poetry run pytest', 'bundle exec rspec', 'bundle install', 'rake db:migrate', 'flutter pub get', 'swift build'];
+  const other = ['npx tsx scripts/list-users.ts', 'npx', 'pnpm exec tsx q.ts', 'pnpm db:dump', 'pnpm dev', 'npm start', 'npm run', 'yarn workspace web dev', 'bun run x.ts', 'make print-vars', 'go mod graph', 'go mod why x', 'npx prisma migrate status', 'npx prisma studio', 'next dev', 'next start', 'vite', 'nest start', 'webpack serve', 'tsc --watch', 'tsc -w', 'jest --watch', 'vitest list', 'jest --listTests', 'prettier src/a.ts', 'eslint --print-config a.ts', 'pytest --collect-only', './gradlew bootRun', './gradlew dependencies', 'mvn dependency:tree', 'nx graph', 'bazel query //x', 'uv run python x.py', 'uv pip list', 'bundle list', 'rake routes', 'flutter devices', 'playwright show-report', 'cypress open'];
+  for (const c of exec) assert.equal(classifySegment(c), 'exec', c);
+  for (const c of other) assert.notEqual(classifySegment(c), 'exec', c);
+  // a data script next to a build: only the build wraps
+  assert.deepEqual(plan('pnpm build && pnpm db:dump').map((p) => p.wrap), [true, false]);
+  // RUN_TOOL_HOOK_EXTRA still marks a data-looking script as exec
+  assert.equal(classifySegment('pnpm seed', /^pnpm seed/), 'exec');
+});

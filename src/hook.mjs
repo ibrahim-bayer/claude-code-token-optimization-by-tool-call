@@ -36,7 +36,7 @@ const TOOLS = new Set([
   'biome', 'oxlint', 'stylelint', 'next', 'nest', 'vite', 'webpack', 'rollup', 'esbuild', 'tsup', 'turbo',
   'nx', 'lerna', 'make', 'cmake', 'ninja', 'mvn', 'gradle', './gradlew', './mvnw', 'ant', 'pytest', 'tox',
   'nox', 'mypy', 'pyright', 'ruff', 'black', 'flake8', 'pylint', 'isort', 'golangci-lint', 'rspec', 'rake',
-  'phpunit', 'composer', 'bundle', 'dotnet', 'swift', 'xcodebuild', 'flutter', 'mix', 'sbt', 'bazel',
+  'phpunit', 'composer', 'bundle', 'dotnet', 'swift', 'xcodebuild', 'flutter', 'mix', 'sbt', 'bazel', 'prisma',
 ]);
 const PIP_LIKE = new Set(['pip', 'pip3']);
 const PY_MODULES = new Set(['pytest', 'unittest', 'pip', 'build', 'mypy', 'ruff', 'black', 'flake8', 'pylint', 'isort', 'tox', 'compileall']);
@@ -201,18 +201,28 @@ export function classifySegment(seg, extra = null) {
   if (extra && extra.test(seg.trim())) return 'exec';
   if (READ_PROGRAMS.has(p)) return 'read';
   if (p === 'git') return GIT_WRITE.has(a) && !gitListing(w) ? 'exec' : 'read';
+  // A runner of another program (`npx tsc`, `pnpm exec jest`, `uv run pytest`,
+  // `bundle exec rspec`) is what it runs: `npx tsx script.ts` prints data.
+  const inner = delegated(w);
+  if (inner) return inner.length ? classifySegment(inner.map(quoteWord).join(' '), extra) : 'other';
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(p)) {
     if (!a) return p === 'yarn' ? 'exec' : 'other';
     if (PM_READ.has(a)) return 'read';
-    if (['exec', 'x', 'dlx', 'run', 'run-script'].includes(a) && b && READ_PROGRAMS.has(b)) return 'read';
-    return 'exec';
+    if (PM_EXEC.has(a)) return 'exec';
+    // `npm run x`, `pnpm x`: a script is exec when its name says pass/fail work
+    const script = a === 'run' || a === 'run-script' ? b : a === 'workspace' ? w[3] : a;
+    return script && isWorkName(script) ? 'exec' : 'other';
   }
-  if (p === 'npx' || p === 'bunx') return a && !READ_PROGRAMS.has(a) && !a.startsWith('-') ? 'exec' : 'other';
   if (p === 'node' || p === 'deno') return w.includes('--test') || a === 'test' ? 'exec' : 'other';
   if (/^python(3(\.\d+)?)?$/.test(p)) return a === '-m' && PY_MODULES.has(b) ? 'exec' : 'other';
   if (PIP_LIKE.has(p)) return ['install', 'uninstall', 'download', 'wheel'].includes(a) ? 'exec' : 'read';
-  if (p === 'uv' || p === 'poetry' || p === 'pipenv') return ['sync', 'install', 'add', 'remove', 'lock', 'build', 'pip'].includes(a) ? 'exec' : 'other';
-  if (p === 'go') return ['build', 'test', 'vet', 'mod', 'install', 'get', 'generate'].includes(a) ? 'exec' : 'other';
+  if (p === 'uv' && a === 'pip') return ['install', 'uninstall', 'sync', 'compile'].includes(b) ? 'exec' : 'other';
+  if (p === 'uv' || p === 'poetry' || p === 'pipenv') return ['sync', 'install', 'add', 'remove', 'lock', 'build'].includes(a) ? 'exec' : 'other';
+  if (p === 'go') {
+    // `go mod graph|why|edit -json` print data; download, tidy, verify, vendor do work
+    if (a === 'mod') return ['download', 'tidy', 'verify', 'vendor', 'init'].includes(b) ? 'exec' : 'other';
+    return ['build', 'test', 'vet', 'install', 'get', 'generate'].includes(a) ? 'exec' : 'other';
+  }
   if (p === 'cargo') return ['build', 'test', 'check', 'clippy', 'fmt', 'install', 'update', 'fetch', 'nextest'].includes(a) ? 'exec' : 'other';
   if (p === 'docker' || p === 'podman') {
     if (a === 'build' || a === 'pull' || a === 'push') return 'exec';
@@ -221,9 +231,106 @@ export function classifySegment(seg, extra = null) {
     return 'other';
   }
   if (p === 'dotnet') return ['build', 'test', 'restore', 'publish', 'format'].includes(a) ? 'exec' : 'other';
-  if (TOOLS.has(p)) return 'exec';
-  return 'other';
+  if (!TOOLS.has(p)) return 'other';
+  // a watch mode runs until the timeout and hides its output the whole time
+  if (w.some((x) => /^--watch(All)?(=|$)/.test(x)) || (WATCH_W.has(p) && w.includes('-w'))) return 'other';
+  if (TASK_RUNNERS.has(p)) {
+    const targets = taskTargets(w);
+    return targets.length && !targets.some(isWorkName) ? 'other' : 'exec';
+  }
+  const rule = TOOL_RULES[p];
+  return !rule || rule(w.slice(1), a, b) ? 'exec' : 'other';
 }
+
+// Words in a script, make target or build task name that mean pass/fail work.
+// A name without one (`dev`, `start`, `db:dump`, `print-env`) may print data
+// or serve forever: it is left alone.
+const WORK_WORDS = new Set([
+  'test', 'tests', 'spec', 'specs', 'unit', 'e2e', 'integration', 'coverage', 'build', 'compile', 'bundle', 'dist',
+  'all', 'lint', 'typecheck', 'tsc', 'check', 'checks', 'format', 'fmt', 'prettier', 'eslint', 'stylelint', 'verify',
+  'validate', 'ci', 'install', 'clean', 'migrate', 'migration', 'migrations', 'deploy', 'package', 'assemble',
+  'release', 'publish', 'generate', 'codegen',
+]);
+export function isWorkName(name) {
+  return name
+    .split(/[:\-_.\/@+]+/)
+    .flatMap((x) => x.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(' '))
+    .some((x) => WORK_WORDS.has(x.toLowerCase()));
+}
+
+// Package-manager subcommands that do work (anything else is a script name).
+const PM_EXEC = new Set([
+  'install', 'i', 'ci', 'add', 'remove', 'rm', 'uninstall', 'un', 'update', 'up', 'upgrade', 'test', 't', 'tst',
+  'publish', 'prune', 'dedupe', 'rebuild', 'rb', 'link', 'ln', 'unlink', 'import', 'fetch',
+]);
+
+// Runners that run another program: the words of that program, [] when it is
+// missing, or null when w is not such a runner.
+const RUNNER_VALUE_FLAGS = new Set(['-p', '--package', '-c', '--call', '--with', '--from', '--python', '--group', '--extra']);
+function delegated(w) {
+  const [p, a] = w;
+  let start = -1;
+  if (p === 'npx' || p === 'bunx') start = 1;
+  else if (['npm', 'pnpm', 'yarn', 'bun'].includes(p) && ['exec', 'x', 'dlx'].includes(a)) start = 2;
+  else if (['uv', 'poetry', 'pipenv', 'pdm', 'hatch'].includes(p) && a === 'run') start = 2;
+  else if (p === 'uvx' || p === 'pipx') start = p === 'pipx' ? (a === 'run' ? 2 : -1) : 1;
+  else if (p === 'bundle' && a === 'exec') start = 2;
+  if (start < 0) return null;
+  const rest = w.slice(start);
+  let i = 0;
+  while (i < rest.length && rest[i].startsWith('-')) i += RUNNER_VALUE_FLAGS.has(rest[i]) ? 2 : 1;
+  return rest.slice(i);
+}
+const quoteWord = (x) => (/^[\w@%+=:,./-]+$/.test(x) ? x : shq(x));
+
+// Task runners: exec with no target (the default one), or with a work target.
+// `make print-vars`, `gradle dependencies`, `mvn dependency:tree`, `nx graph`,
+// `bazel query` print data.
+const TASK_RUNNERS = new Set(['make', 'ninja', 'mvn', './mvnw', 'gradle', './gradlew', 'rake', 'turbo', 'nx', 'lerna', 'bazel', 'sbt']);
+const TASK_VALUE_FLAGS = new Set(['-C', '-f', '--file', '--directory', '-I', '-o', '-W', '-j', '-l', '-pl', '--projects', '-p', '--project', '--filter', '--scope', '-t', '--target', '--targets']);
+const TASK_VERBS = new Set(['run', 'run-many', 'affected', 'exec']);
+function taskTargets(w) {
+  const out = [];
+  for (let i = 1; i < w.length; i++) {
+    const x = w[i];
+    if (TASK_VALUE_FLAGS.has(x)) {
+      // nx/turbo `-t test`: the value is the target
+      if (['-t', '--target', '--targets'].includes(x) && w[i + 1]) out.push(w[i + 1]);
+      i++;
+    } else if (!x.startsWith('-') && !x.includes('=') && !/^\d+$/.test(x) && !TASK_VERBS.has(x) && !x.startsWith('//')) out.push(x);
+  }
+  return out;
+}
+
+const WATCH_W = new Set(['tsc', 'vue-tsc', 'rollup', 'webpack', 'tsup']);
+
+// Tools with a server, interactive or data mode: exec only for these forms.
+const TOOL_RULES = {
+  next: (_, a) => ['build', 'lint'].includes(a),
+  vite: (_, a) => a === 'build',
+  nest: (_, a) => a === 'build',
+  webpack: (_, a) => !['serve', 'watch', 'info'].includes(a),
+  playwright: (_, a) => ['test', 'install', 'install-deps'].includes(a),
+  cypress: (_, a) => ['run', 'install', 'verify'].includes(a),
+  vitest: (args, a) => !['list', 'dev', 'watch'].includes(a),
+  jest: (args) => !args.some((x) => ['--listTests', '--showConfig'].includes(x)),
+  tsc: (args) => !args.some((x) => ['--showConfig', '--listFiles', '--listFilesOnly', '--explainFiles'].includes(x)),
+  'vue-tsc': (args) => !args.some((x) => x === '--showConfig'),
+  eslint: (args) => !args.some((x) => /^--print-config/.test(x)),
+  // without --check/--write, prettier prints the formatted file
+  prettier: (args) => args.some((x) => ['--check', '-c', '--write', '-w', '--list-different', '-l'].includes(x)),
+  pytest: (args) => !args.some((x) => ['--collect-only', '--co', '--fixtures', '--markers'].includes(x)),
+  composer: (_, a) => !a || ['install', 'update', 'require', 'remove', 'dump-autoload', 'dumpautoload', 'validate'].includes(a) || isWorkName(a),
+  bundle: (_, a) => !a || ['install', 'update', 'add', 'check', 'lock'].includes(a),
+  flutter: (_, a, b) => ['test', 'build', 'analyze', 'clean', 'format'].includes(a) || (a === 'pub' && ['get', 'upgrade', 'add', 'remove', 'downgrade'].includes(b)),
+  swift: (_, a, b) => ['build', 'test'].includes(a) || (a === 'package' && ['resolve', 'update', 'clean'].includes(b)),
+  xcodebuild: (args) => !args.some((x) => ['-list', '-showBuildSettings', '-showsdks', '-version', '-showdestinations'].includes(x)),
+  mix: (_, a) => !!a && (['deps.get', 'deps.compile'].includes(a) || isWorkName(a)),
+  biome: (_, a) => ['check', 'lint', 'format', 'ci'].includes(a),
+  ruff: (_, a) => ['check', 'format'].includes(a),
+  // generate and migrations do work; `migrate status`, `studio` print or serve
+  prisma: (_, a, b) => a === 'generate' || (a === 'migrate' && ['deploy', 'dev', 'reset'].includes(b)) || (a === 'db' && ['push', 'seed'].includes(b)),
+};
 
 const SHELL_STATE =
   /^(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=\S*\s*$|[A-Za-z_][A-Za-z0-9_]*=(?:\$\(|`|'|")|(?:export|local|declare|typeset|readonly|unset|set|shopt|source|\.|alias|trap|read|eval|exec|function|for|while|until|if|then|else|elif|do|done|fi|case|esac|select)\b|[({}]|\w+\s*\(\)\s*\{?)/;
