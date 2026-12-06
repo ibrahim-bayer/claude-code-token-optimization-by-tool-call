@@ -1,6 +1,7 @@
 // extract(text, opts) -> string. Pure: no I/O.
 //
-// Success (exit 0): `0`, or `0` plus a warnings section when showWarning.
+// Success (exit 0): `0`, or `0` plus a warnings section when showWarning, plus
+// the `remote:` lines of a `git push`.
 // Failure: a header line, then either the whole (short) output or a set of
 // `L<a>-L<b>:` blocks chosen by parser, within budgetChars.
 import { toLines, cutLine } from './clean.mjs';
@@ -197,6 +198,22 @@ export function longBody(lines, { command = '', budgetChars = DEFAULT_BUDGET } =
   return { profile, body };
 }
 
+// What a successful `git push` says about where to go next: the server's
+// `remote:` lines carry the merge request or pull request link, and that is
+// the one part of a push the agent cannot get anywhere else.
+const PUSH_COMMAND = /\bgit\b[^|;&]*\bpush\b/;
+const REMOTE_LINES_MAX = 8;
+export function remoteLines(text, command) {
+  if (!PUSH_COMMAND.test(command)) return '';
+  const seen = new Set();
+  for (const l of toLines(text)) {
+    const m = /^remote:\s*(\S.*)$/.exec(l.trim());
+    if (m) seen.add(cutLine('remote: ' + m[1]));
+    if (seen.size >= REMOTE_LINES_MAX) break;
+  }
+  return [...seen].join('\n');
+}
+
 export function extract(text, opts = {}) {
   const { exitCode = 1, command = '', logPath = '', budgetChars = DEFAULT_BUDGET, timedOut = false, showWarning = false, explainSuccess = false, largeOutputBytes = LARGE_OUTPUT_BYTES } = opts;
   let big = largeOutputLine(text, largeOutputBytes);
@@ -205,7 +222,7 @@ export function extract(text, opts = {}) {
   if (big && logPath && exitCode === 0 && !timedOut && !explainSuccess) big += ` log=${logPath}`;
   if (exitCode === 0 && !timedOut) {
     const ok = explainSuccess ? successLine(text, logPath) : '0';
-    const parts = [ok, big];
+    const parts = [ok, remoteLines(text, command), big];
     if (showWarning) parts.push(extractWarnings(text, { budgetChars, logPath }));
     return parts.filter(Boolean).join('\n');
   }

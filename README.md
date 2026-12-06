@@ -227,10 +227,10 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
   - `RUN_TOOL_HOOK_EXTRA` still marks anything else as an executor.
 - **Never wrapped either: output that is the record you asked for**, even from an executor, because exit 0 still carries the payload:
   - help and version: `--help`, `-h`, `--version`, or a `help` subcommand or target (`make help`, `go help test`);
-  - machine-readable output: `--json`, `--format json`, `-f json`, `--reporter=json`, `--message-format=json` and the like;
+  - machine-readable output: `--json`, `-json` (`go test -json`), `--format json`, `-f json`, `--reporter=json`, `--message-format=json` and the like;
   - logs: a `log`/`logs` subcommand, script or target among the leading words (`pnpm logs`, `npm run logs`, `pnpm dev:logs`, `docker compose logs`).
 - **Never wrapped either: interactive and run-until-stopped forms**, even from an executor, because nothing is finished when the call returns:
-  - watch modes: `--watch`, `--watchAll`, `tsc -w`, `gradle --continuous` / `-t`;
+  - watch modes: `--watch`, `--watchAll` (not `--watch=false`), `tsc -w`, `gradle --continuous` / `-t`, and a script or target whose name says `watch` or `serve` (`npm run test:watch`, `make test-watch`). A script that watches under a plain name (`"test": "jest --watch"`) cannot be told from a normal one;
   - interactive modes: `--interactive`, `--ui` (`playwright test --ui`, `vitest --ui`), `playwright test --debug`, `--pdb`, `--inspect`, `--inspect-brk`, `git rebase -i`, `git add -i|-p`, `git checkout|restore|reset|stash|commit -p`, `pnpm update -i`;
   - `docker compose up` without `-d`, `--detach`, `--wait` or `--abort-on-container-exit`, which stays attached until stopped;
   - servers and REPLs (`next dev`, `vite`, `node`, `python`) were never executors.
@@ -367,6 +367,15 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 ```
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
+
+## Changes in 0.4.1
+
+Edge cases found by running the 0.4.0 classifier over commands whose output is the answer:
+
+- **A successful `git push` keeps the server's `remote:` lines** (at most 8, deduplicated), under the `0` line. They carry the merge request or pull request link, which a push prints once and nowhere else. Other commands are unchanged.
+- **Output that is the answer is not wrapped:** `docker build -q` (the image id), `git stash create` (the commit it made) and single-dash `-json` (`go test -json`).
+- **A `watch` or `serve` script or target is not wrapped** (`npm run test:watch`, `pnpm test:watch`, `make test-watch`), and `--watch=false` / `--watchAll=false` no longer count as watch mode, so those runs are summarised again.
+- **Not fixed:** a pass that tested nothing (`--passWithNoTests`) still shows as `0 (…lines hidden…)`; the line count is the only hint.
 
 ## Changes in 0.4.0
 

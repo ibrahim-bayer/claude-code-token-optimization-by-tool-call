@@ -164,7 +164,7 @@ export function programOf(seg) {
 // machine-readable output (`--json`, `--format json`, `--reporter=json`), and
 // log records (`docker compose logs`, `pnpm logs`, `make log`).
 const RECORD_FLAGS = new Set(['--help', '-h', '--version']);
-const JSON_FLAG = /^--json(=|$)|^--?[\w-]*(format|reporter|output)[\w-]*=(\w+[-:])?json/i;
+const JSON_FLAG = /^--?json(=|$)|^--?[\w-]*(format|reporter|output)[\w-]*=(\w+[-:])?json/i;
 const JSON_VALUE_FLAG = /^(--?[\w-]*(format|reporter|output)[\w-]*|-o|-f)$/i;
 
 export function asksForRecords(w) {
@@ -189,7 +189,7 @@ const GIT_PATCH_CMDS = new Set(['add', 'checkout', 'restore', 'reset', 'stash', 
 const COMPOSE_FINITE = /^(-d|--detach|--wait|--abort-on-container-(exit|failure)|--exit-code-from(=.*)?)$/;
 export function isInteractive(w) {
   const [p, a, b] = w;
-  if (w.some((x) => INTERACTIVE_FLAG.test(x))) return true;
+  if (w.some((x) => INTERACTIVE_FLAG.test(x) || isWatchFlag(x))) return true;
   if (p === 'playwright' && w.includes('--debug')) return true;
   if ((p === 'gradle' || p === './gradlew') && w.includes('-t')) return true;
   if (p === 'git') {
@@ -219,6 +219,7 @@ export function hasRawMarker(seg) {
 function gitListing(w) {
   const [, a, b] = w;
   if (['list', 'show', 'status', 'summary'].includes(b)) return true;
+  if (a === 'stash' && b === 'create') return true; // prints the commit it made
   if (a !== 'tag') return false;
   const args = w.slice(2);
   return args.some((x) => /^(-l|--list|-n\d*|--contains|--no-contains|--points-at|--merged|--no-merged)(=|$)/.test(x)) || !args.some((x) => !x.startsWith('-'));
@@ -245,7 +246,7 @@ export function classifySegment(seg, extra = null) {
     if (PM_EXEC.has(a)) return 'exec';
     // `npm run x`, `pnpm x`: a script is exec when its name says pass/fail work
     const script = a === 'run' || a === 'run-script' ? b : a === 'workspace' ? w[3] : a;
-    return script && isWorkName(script) ? 'exec' : 'other';
+    return script && isWorkName(script) && !isWatchName(script) ? 'exec' : 'other';
   }
   if (p === 'node' || p === 'deno') return w.includes('--test') || a === 'test' ? 'exec' : 'other';
   if (/^python(3(\.\d+)?)?$/.test(p)) return a === '-m' && PY_MODULES.has(b) ? 'exec' : 'other';
@@ -259,17 +260,21 @@ export function classifySegment(seg, extra = null) {
   }
   if (p === 'cargo') return ['build', 'test', 'check', 'clippy', 'fmt', 'install', 'update', 'fetch', 'nextest'].includes(a) ? 'exec' : 'other';
   if (p === 'docker' || p === 'podman') {
-    if (a === 'build' || a === 'pull' || a === 'push') return 'exec';
-    if (a === 'buildx' && b === 'build') return 'exec';
+    // `build -q` prints only the image id: that is the answer
+    const quiet = w.some((x) => x === '-q' || x === '--quiet');
+    if (a === 'build') return quiet ? 'read' : 'exec';
+    if (a === 'pull' || a === 'push') return 'exec';
+    if (a === 'buildx' && b === 'build') return quiet ? 'read' : 'exec';
     if (a === 'compose' && ['build', 'pull', 'up', 'down'].includes(b)) return 'exec';
     return 'other';
   }
   if (p === 'dotnet') return ['build', 'test', 'restore', 'publish', 'format'].includes(a) ? 'exec' : 'other';
   if (!TOOLS.has(p)) return 'other';
   // a watch mode runs until the timeout and hides its output the whole time
-  if (w.some((x) => /^--watch(All)?(=|$)/.test(x)) || (WATCH_W.has(p) && w.includes('-w'))) return 'other';
+  if (w.some(isWatchFlag) || (WATCH_W.has(p) && w.includes('-w'))) return 'other';
   if (TASK_RUNNERS.has(p)) {
     const targets = taskTargets(w);
+    if (targets.some(isWatchName)) return 'other';
     return targets.length && !targets.some(isWorkName) ? 'other' : 'exec';
   }
   const rule = TOOL_RULES[p];
@@ -285,11 +290,24 @@ const WORK_WORDS = new Set([
   'validate', 'ci', 'install', 'clean', 'migrate', 'migration', 'migrations', 'deploy', 'package', 'assemble',
   'release', 'publish', 'generate', 'codegen',
 ]);
-export function isWorkName(name) {
-  return name
+// A script or target that watches or serves (`test:watch`, `serve`) runs until
+// stopped, whatever else its name says.
+const WATCH_WORDS = new Set(['watch', 'watchall', 'serve']);
+export function isWatchName(name) {
+  return splitName(name).some((x) => WATCH_WORDS.has(x));
+}
+// `--watch`, `--watchAll`, `--watch=true`; but not `--watch=false` or `=0`.
+export function isWatchFlag(x) {
+  const m = /^--watch(All)?(?:=(.*))?$/.exec(x);
+  return !!m && !/^(false|0|no|off)$/i.test(m[2] ?? '');
+}
+const splitName = (name) =>
+  name
     .split(/[:\-_.\/@+]+/)
     .flatMap((x) => x.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(' '))
-    .some((x) => WORK_WORDS.has(x.toLowerCase()));
+    .map((x) => x.toLowerCase());
+export function isWorkName(name) {
+  return splitName(name).some((x) => WORK_WORDS.has(x));
 }
 
 // Package-manager subcommands that do work (anything else is a script name).
