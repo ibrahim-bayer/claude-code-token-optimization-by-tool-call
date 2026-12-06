@@ -228,6 +228,12 @@ function gitListing(w) {
 /** 'exec' | 'read' | 'cd' | 'wrapped' | 'other' for one segment. */
 export function classifySegment(seg, extra = null) {
   const w = programOf(seg);
+  // `node_modules/.bin/jest`, `../../node_modules/.bin/tsc`, `/usr/local/bin/make`
+  // are the tool they name; `./gradlew` and `./scripts/ci.sh` stay as written.
+  if (w[0]?.includes('/') && !TOOLS.has(w[0])) {
+    const base = w[0].slice(w[0].lastIndexOf('/') + 1);
+    if (TOOLS.has(base)) w[0] = base;
+  }
   const [p, a, b] = w;
   if (!p) return 'other';
   if (p === 'cd' || p === 'pushd') return 'cd';

@@ -121,7 +121,8 @@ test('plan: shell state and control flow leave the whole command alone', () => {
 test('hook mode: a success says what happened in one line', async () => {
   const { extract } = await import('../src/extract.mjs');
   assert.equal(extract('a\n\nb\n', { exitCode: 0 }), '0');
-  assert.equal(extract('a\n\nb\n', { exitCode: 0, explainSuccess: true, logPath: '/l/x.log' }), '0 (exit 0; 2 lines of output hidden by run-tool; log=/l/x.log)');
+  const long = 'some output line number one\n'.repeat(4);
+  assert.equal(extract(long, { exitCode: 0, explainSuccess: true, logPath: '/l/x.log' }), '0 (exit 0; 4 lines of output hidden by run-tool; log=/l/x.log)');
   assert.equal(extract('', { exitCode: 0, explainSuccess: true, logPath: '/l/x.log' }), '0 (exit 0, no output)');
   assert.match(decide(ev('npm test'), { runPath: RUN, rules: ALLOW_ALL, env: {} }).hookSpecificOutput.updatedInput.command, / --explain-success --timeout 115 /);
 });

@@ -76,8 +76,8 @@ test('log file name, cleaned content and the `last` pointer', async () => {
   assert.equal(fs.readFileSync(path.join(dir, 'last'), 'utf8').trim(), r.logPath);
 });
 
-test('slug uses the first 40 chars of the command', () => {
-  assert.equal(slug('pnpm exec vitest run src/foo.test.ts --reporter=dot --bail'), 'pnpm-exec-vitest-run-src-foo-test-ts-r');
+test('slug uses the first 24 chars of the command', () => {
+  assert.equal(slug('pnpm exec vitest run src/foo.test.ts --reporter=dot --bail'), 'pnpm-exec-vitest-run-src');
   assert.equal(slug('***'), 'cmd');
 });
 

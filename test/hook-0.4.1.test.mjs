@@ -47,3 +47,39 @@ test('remote: lines are capped and deduplicated', () => {
   assert.equal(remoteLines(many, 'git push').split('\n').length, 8);
   assert.equal(remoteLines('remote: a\nremote: a\n', 'git push'), 'remote: a');
 });
+
+test('a tool called by path is the tool it names', () => {
+  for (const c of ['node_modules/.bin/jest --ci', '../../node_modules/.bin/tsc --noEmit -p x', '/opt/app/node_modules/.bin/prettier --check src', './node_modules/.bin/eslint src', '/usr/bin/make test'])
+    assert.equal(kind(c), 'exec', c);
+  // data and server forms keep their rule, and an unknown script stays unwrapped
+  for (const c of ['node_modules/.bin/prettier src/a.ts', 'node_modules/.bin/jest --watch', 'node_modules/.bin/tsc --showConfig', './scripts/ci.sh', './build/run-things test', '/usr/bin/make print-vars'])
+    assert.notEqual(kind(c), 'exec', c);
+  assert.equal(kind('./gradlew test'), 'exec');
+});
+
+test('a success no longer than its explanation line is shown as it is', () => {
+  const o = { exitCode: 0, explainSuccess: true, logPath: '/home/u/.cache/run-tool/logs/20261206T100000-1-x.log' };
+  assert.equal(extract('Checking formatting...\nAll matched files use Prettier code style!\n', o), 'Checking formatting...\nAll matched files use Prettier code style!');
+  assert.equal(extract('ok\n', o), 'ok');
+  // bigger output is still one line; the bare form (CLI, MCP) stays `0`
+  assert.match(extract('x\n'.repeat(80), o), /^0 \(exit 0; 80 lines of output hidden by run-tool; log=/);
+  assert.equal(extract('ok\n', { exitCode: 0 }), '0');
+  assert.equal(extract('', o), '0 (exit 0, no output)');
+  // a push keeps its remote: lines whether or not the output is small
+  assert.match(extract('remote: https://x/mr/1\n'.repeat(1) + 'a\n'.repeat(80), { ...o, command: 'git push' }), /\nremote: https:\/\/x\/mr\/1$/);
+});
+
+import { slug } from '../src/exec.mjs';
+test('log names carry the first 24 characters of the command', () => {
+  assert.equal(slug('node_modules/.bin/jest --ci libs/common'), 'node-modules-bin-jest');
+});
+
+test('a failing jest run does not bring its passing tests back as context', () => {
+  const pass = Array.from({ length: 30 }, (_, i) => `    ✓ ok ${i + 1} (1 ms)`).join('\n');
+  const text = `FAIL jfail/a.test.js\n  cart\n${pass}\n    ✕ applies discount (6 ms)\n\n  ● cart › applies discount\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 1\n\n      at Object.toEqual (a.test.js:3:74)\n\n${'\n'.repeat(1)}Test Suites: 1 failed, 1 total\nTests:       1 failed, 30 passed, 31 total\nSnapshots:   0 total\nTime:        0.27 s\nRan all test suites.\n${'x\n'.repeat(40)}`;
+  const out = extract(text, { exitCode: 1, command: 'jest', logPath: '/l.log' });
+  assert.match(out, /profile=jest-vitest/);
+  assert.match(out, /● cart › applies discount/);
+  assert.doesNotMatch(out, /✓ ok 1[^0-9]/);
+  assert.ok(out.length < text.length * 0.6, `${out.length} vs ${text.length}`);
+});

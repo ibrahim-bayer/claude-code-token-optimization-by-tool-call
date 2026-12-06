@@ -30,6 +30,8 @@ function isHeader(l) {
 
 export default {
   name: 'jest-vitest',
+  // passing tests and files: never worth context next to a failure
+  noise: (l) => PASS_LINE.test(l),
   hint: /\b(jest|vitest)\b/,
   detect(lines) {
     let bullet = 0;

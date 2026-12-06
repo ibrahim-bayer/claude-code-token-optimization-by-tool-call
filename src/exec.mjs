@@ -21,7 +21,7 @@ export function logDir(env = process.env) {
 
 export function slug(command) {
   const s = command
-    .slice(0, 40)
+    .slice(0, 24)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');

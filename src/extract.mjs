@@ -222,6 +222,9 @@ export function extract(text, opts = {}) {
   if (big && logPath && exitCode === 0 && !timedOut && !explainSuccess) big += ` log=${logPath}`;
   if (exitCode === 0 && !timedOut) {
     const ok = explainSuccess ? successLine(text, logPath) : '0';
+    // Output no longer than the line that explains it is cheaper shown as it is.
+    const shown = explainSuccess ? text.trim() : '';
+    if (shown && !isBinary(shown) && shown.length <= ok.length) return shown;
     const parts = [ok, remoteLines(text, command), big];
     if (showWarning) parts.push(extractWarnings(text, { budgetChars, logPath }));
     return parts.filter(Boolean).join('\n');
