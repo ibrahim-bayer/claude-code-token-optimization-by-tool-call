@@ -368,6 +368,15 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
 
+## Changes in 0.4.2
+
+Found by measuring the 0.4.1 hook on real commands (be repo jest, tsc, eslint, prettier, git):
+
+- **A tool called by path is the tool it names.** `node_modules/.bin/jest`, `../../node_modules/.bin/tsc` and `/usr/bin/make test` were never wrapped, because only bare names matched. `./scripts/ci.sh` and other unknown scripts stay unwrapped.
+- **Small successes are shown as they are** (hook mode). Output no longer than the explanation line itself (`Checking formatting… All matched files use Prettier code style!`) is returned whole instead of `0 (exit 0; N lines … log=…)`. A silent success is still `0 (exit 0, no output)`, and the CLI and MCP bare form stays `0`.
+- **jest and vitest: passing tests are noise.** On a failing run the context fill no longer brings back `✓` lines and `PASS file` lines (a 31-test failure came back larger than the raw output: 382 against 321 tokens, now 263).
+- **Log file names use the first 24 characters of the command** (was 40), which shortens the `log=` path in every result.
+
 ## Changes in 0.4.1
 
 Edge cases found by running the 0.4.0 classifier over commands whose output is the answer:
@@ -375,10 +384,6 @@ Edge cases found by running the 0.4.0 classifier over commands whose output is t
 - **A successful `git push` keeps the server's `remote:` lines** (at most 8, deduplicated), under the `0` line. They carry the merge request or pull request link, which a push prints once and nowhere else. Other commands are unchanged.
 - **Output that is the answer is not wrapped:** `docker build -q` (the image id), `git stash create` (the commit it made) and single-dash `-json` (`go test -json`).
 - **A `watch` or `serve` script or target is not wrapped** (`npm run test:watch`, `pnpm test:watch`, `make test-watch`), and `--watch=false` / `--watchAll=false` no longer count as watch mode, so those runs are summarised again.
-- **A tool called by path is the tool it names.** `node_modules/.bin/jest`, `../../node_modules/.bin/tsc` and `/usr/bin/make test` were never wrapped, because only bare names matched. `./scripts/ci.sh` and other unknown scripts stay unwrapped.
-- **Small successes are shown as they are** (hook mode). Output no longer than the explanation line itself (`Checking formatting… All matched files use Prettier code style!`) is returned whole instead of `0 (exit 0; N lines … log=…)`. A silent success is still `0 (exit 0, no output)`, and the CLI and MCP bare form stays `0`.
-- **jest and vitest: passing tests are noise.** On a failing run the context fill no longer brings back `✓` lines and `PASS file` lines (a 31-test failure came back larger than the raw output: 382 against 321 tokens, now 263).
-- **Log file names use the first 24 characters of the command** (was 40), which shortens the `log=` path in every result.
 - **Not fixed:** a pass that tested nothing (`--passWithNoTests`) still shows as `0 (…lines hidden…)`; the line count is the only hint.
 
 ## Changes in 0.4.0
