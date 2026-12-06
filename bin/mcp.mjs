@@ -20,6 +20,7 @@ export const TOOL = {
     properties: {
       command: { type: 'string', description: 'Shell command (run with bash -o pipefail -c).' },
       cwd: { type: 'string', description: 'Working directory. Defaults to the server cwd.' },
+      raw: { type: 'boolean', default: false, description: 'Return the whole cleaned output instead of `0` or the error extract. Use when you need the full output of this call.' },
       showWarning: { type: 'boolean', default: false, description: 'On success, also list grouped warnings.' },
       timeoutSec: { type: 'number', default: DEFAULT_TIMEOUT_SEC, description: 'Kill the command after this many seconds (exit 124).' },
       largeOutputBytes: { type: 'number', default: LARGE_OUTPUT_BYTES, description: 'Add a large-output warning line when the output is bigger than this many bytes; 0 turns it off.' },
@@ -37,14 +38,14 @@ const error = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, m
 const inflight = new Map();
 
 async function callRun(args = {}, abortSignal) {
-  const { command, cwd, showWarning = false, timeoutSec = DEFAULT_TIMEOUT_SEC } = args;
+  const { command, cwd, raw = false, showWarning = false, timeoutSec = DEFAULT_TIMEOUT_SEC } = args;
   const large = Number(args.largeOutputBytes);
   const largeOutputBytes = args.largeOutputBytes !== undefined && Number.isFinite(large) && large >= 0 ? large : largeOutputThreshold();
   if (typeof command !== 'string' || !command.trim()) throw Object.assign(new Error('`command` must be a non-empty string'), { code: -32602 });
   if (cwd !== undefined && typeof cwd !== 'string') throw Object.assign(new Error('`cwd` must be a string'), { code: -32602 });
   const t = Number(timeoutSec);
   const r = await run(command, { cwd: cwd || process.cwd(), timeoutSec: Number.isFinite(t) && t > 0 ? t : DEFAULT_TIMEOUT_SEC, abortSignal });
-  const text = extract(r.text, { exitCode: r.exitCode, timedOut: r.timedOut, command, logPath: r.logPath, showWarning: !!showWarning, largeOutputBytes });
+  const text = raw ? r.text.replace(/\n$/, '') : extract(r.text, { exitCode: r.exitCode, timedOut: r.timedOut, command, logPath: r.logPath, showWarning: !!showWarning, largeOutputBytes });
   return { content: [{ type: 'text', text }], isError: r.exitCode !== 0 };
 }
 

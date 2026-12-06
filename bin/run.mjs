@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// run [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
+// run [--raw] [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
 // run [options] -- <program> <arg>...   (several words: each is one argument, quoted for bash)
 // run --last
 import os from 'node:os';
 import { run, lastLog, DEFAULT_TIMEOUT_SEC } from '../src/exec.mjs';
 import { extract, DEFAULT_BUDGET, largeOutputThreshold } from '../src/extract.mjs';
 
-const USAGE = `usage: run [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
+const USAGE = `usage: run [--raw] [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
        run [options] -- <program> <arg>...
        run --last`;
 
@@ -25,7 +25,7 @@ function fail(msg) {
 }
 
 export function parseArgs(argv, env = process.env) {
-  const opts = { showWarning: false, explainSuccess: false, cwd: undefined, timeoutSec: DEFAULT_TIMEOUT_SEC, budgetChars: DEFAULT_BUDGET, largeOutputBytes: largeOutputThreshold(env), last: false, command: null };
+  const opts = { raw: false, showWarning: false, explainSuccess: false, cwd: undefined, timeoutSec: DEFAULT_TIMEOUT_SEC, budgetChars: DEFAULT_BUDGET, largeOutputBytes: largeOutputThreshold(env), last: false, command: null };
   let i = 0;
   const num = (name, v) => {
     const n = Number(v);
@@ -38,7 +38,8 @@ export function parseArgs(argv, env = process.env) {
       i++;
       break;
     }
-    if (a === '--show-warning') opts.showWarning = true;
+    if (a === '--raw') opts.raw = true;
+    else if (a === '--show-warning') opts.showWarning = true;
     else if (a === '--explain-success') opts.explainSuccess = true;
     else if (a === '--last') opts.last = true;
     else if (a === '--cwd') opts.cwd = argv[++i] ?? fail('--cwd needs a directory');
@@ -85,16 +86,19 @@ async function main() {
     process.stderr.write(`run: stopped by ${caught}; log=${r.logPath}\n`);
     process.exit(128 + os.constants.signals[caught]);
   }
-  const out = extract(r.text, {
-    exitCode: r.exitCode,
-    timedOut: r.timedOut,
-    command: opts.command,
-    logPath: r.logPath,
-    budgetChars: opts.budgetChars,
-    showWarning: opts.showWarning,
-    explainSuccess: opts.explainSuccess,
-    largeOutputBytes: opts.largeOutputBytes,
-  });
+  // --raw: the whole cleaned output, as the log holds it, instead of the extract
+  const out = opts.raw
+    ? r.text.replace(/\n$/, '')
+    : extract(r.text, {
+        exitCode: r.exitCode,
+        timedOut: r.timedOut,
+        command: opts.command,
+        logPath: r.logPath,
+        budgetChars: opts.budgetChars,
+        showWarning: opts.showWarning,
+        explainSuccess: opts.explainSuccess,
+        largeOutputBytes: opts.largeOutputBytes,
+      });
   process.stdout.write(out + '\n');
   process.exitCode = r.exitCode;
 }

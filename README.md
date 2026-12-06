@@ -104,12 +104,13 @@ The results are reported in full, including the parts that did not go our way.
 | Use it | Don't use it |
 |---|---|
 | commands where only pass/fail matters: tests, builds, installs, lint, typecheck, formatters, `git commit/push/fetch/rebase/worktree`, deploys, migrations | reading files or searching code (`cat`, `grep`, `sed`, `head`, `git diff/log/show`) |
+| | interactive or run-until-stopped commands (dev servers, watch modes, REPLs, `git rebase -i`): a one-line result says nothing there |
 | | commands whose stdout is the data you need (`curl` GET bodies, `kubectl get`, `ls`, `jq`, `--help`, `--json` output, logs), even when they exit 0 |
 
 ## CLI
 
 ```
-node bin/run.mjs [--show-warning] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
+node bin/run.mjs [--raw] [--show-warning] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
 node bin/run.mjs [options] -- <program> <arg>...   # an argument list, each argument quoted
 node bin/run.mjs --last          # print the path of the latest log
 ```
@@ -117,6 +118,7 @@ node bin/run.mjs --last          # print the path of the latest log
 - The command runs as `bash -o pipefail -c <command>`, with stdout and stderr merged in arrival order.
 - **One word after `--` is a shell string**, run as written: `run -- 'npm test 2>&1 | tail -5'`. **Several words are an argument list**, as your shell split them, and each is quoted again: `run -- printf '%s\n' 'a; b'` prints `a; b` and runs nothing else.
 - The CLI exits with the command's exit code.
+- **`--raw` is the per-call opt-out.** It prints the whole cleaned output, as the log holds it, instead of `0` or the error extract. The log is still written and the exit code is the command's. Use it when you need the full output of this one call; the next call is summarised again. Without it an agent that needs the output tends to `cat` the log, which costs a second call.
 - The default timeout is 600 s. On timeout:
   - The whole process group gets SIGTERM, then SIGKILL 5 s later.
   - The exit code is 124 and the header ends in ` timeout`.
@@ -174,6 +176,7 @@ warning: large output: 412 KB, 8210 lines (over 100 KB; ~118k tokens to read who
 |---|---|---|---|
 | `command` | string | yes | |
 | `cwd` | string | no | |
+| `raw` | boolean | no | `false` (whole cleaned output instead of the summary) |
 | `showWarning` | boolean | no | `false` |
 | `timeoutSec` | number | no | `600` |
 | `largeOutputBytes` | number | no | `100000` (`0` = off) |
@@ -226,6 +229,12 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
   - help and version: `--help`, `-h`, `--version`, or a `help` subcommand or target (`make help`, `go help test`);
   - machine-readable output: `--json`, `--format json`, `-f json`, `--reporter=json`, `--message-format=json` and the like;
   - logs: a `log`/`logs` subcommand, script or target among the leading words (`pnpm logs`, `npm run logs`, `pnpm dev:logs`, `docker compose logs`).
+- **Never wrapped either: interactive and run-until-stopped forms**, even from an executor, because nothing is finished when the call returns:
+  - watch modes: `--watch`, `--watchAll`, `tsc -w`, `gradle --continuous` / `-t`;
+  - interactive modes: `--interactive`, `--ui` (`playwright test --ui`, `vitest --ui`), `playwright test --debug`, `--pdb`, `--inspect`, `--inspect-brk`, `git rebase -i`, `git add -i|-p`, `git checkout|restore|reset|stash|commit -p`, `pnpm update -i`;
+  - `docker compose up` without `-d`, `--detach`, `--wait` or `--abort-on-container-exit`, which stays attached until stopped;
+  - servers and REPLs (`next dev`, `vite`, `node`, `python`) were never executors.
+- **Opt out for one call: `RUN_TOOL_RAW=1`.** An agent that needs the whole output of a command writes `RUN_TOOL_RAW=1 pnpm test` (or `env RUN_TOOL_RAW=1 …`, or the assignment in front of any stage). The hook then leaves the whole command alone, so it runs as written and prints everything. Only a leading assignment with the value `1`, `true` or `yes` counts. The same switch exists on the CLI (`--raw`) and in the MCP tool (`raw`).
 - **The whole command is left alone** when it has:
   - a `&`;
   - a heredoc;
@@ -358,6 +367,11 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 ```
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
+
+## Changes in 0.4.0
+
+- **Opt-out for one call.** `--raw` (CLI), `raw` (MCP) and a leading `RUN_TOOL_RAW=1` (hook) return or run the command with its whole output (§ Claude Code hook). It does not claim to remove the agent's `cat` of a log: whether it does depends on the session, and the aim is only that the agent has an honest way to ask for the output.
+- **Interactive and run-until-stopped commands are never wrapped:** `--ui`, `--debug`, `--pdb`, `--inspect`, `--continuous`, `git rebase -i`, `git add -p`, `pnpm update -i`, and `docker compose up` without `-d` (§ What it wraps). Watch modes, dev servers and REPLs were already left alone.
 
 ## Changes in 0.3.1 (review of 0.3.0)
 

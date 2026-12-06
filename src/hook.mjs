@@ -180,6 +180,40 @@ export function asksForRecords(w) {
   return leading.some((x) => x === 'help' || /(^|:)logs?$/.test(x));
 }
 
+// Commands that wait for a person or run until stopped: a one-line `0` after
+// the fact says nothing, and the agent needs the live output. Left alone even
+// when the program is an executor (`jest --watch`, `git rebase -i`,
+// `playwright test --ui`, `docker compose up` without -d).
+const INTERACTIVE_FLAG = /^--(interactive|ui|pdb|pdbcls|inspect|inspect-brk|inspect-wait|continuous)(=|$)/;
+const GIT_PATCH_CMDS = new Set(['add', 'checkout', 'restore', 'reset', 'stash', 'commit']);
+const COMPOSE_FINITE = /^(-d|--detach|--wait|--abort-on-container-(exit|failure)|--exit-code-from(=.*)?)$/;
+export function isInteractive(w) {
+  const [p, a, b] = w;
+  if (w.some((x) => INTERACTIVE_FLAG.test(x))) return true;
+  if (p === 'playwright' && w.includes('--debug')) return true;
+  if ((p === 'gradle' || p === './gradlew') && w.includes('-t')) return true;
+  if (p === 'git') {
+    if (w.includes('-i') && (a === 'rebase' || a === 'add')) return true;
+    if (w.includes('--patch') || (w.includes('-p') && GIT_PATCH_CMDS.has(a))) return true;
+  }
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(p) && ['update', 'up', 'upgrade', 'upgrade-interactive'].includes(a) && w.includes('-i')) return true;
+  if ((p === 'docker' || p === 'podman') && a === 'compose' && b === 'up') return !w.some((x) => COMPOSE_FINITE.test(x));
+  return false;
+}
+
+// The agent's own opt-out for one call: `RUN_TOOL_RAW=1 pnpm test` runs the
+// command as written, with all of its output. Looked for in the leading
+// environment assignments of every stage (also after `env`).
+const RAW_MARKER = /^RUN_TOOL_RAW=(1|true|yes)$/i;
+export function hasRawMarker(seg) {
+  for (const x of words(seg)) {
+    if (RAW_MARKER.test(x)) return true;
+    if (x === 'env' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(x)) continue;
+    break;
+  }
+  return false;
+}
+
 // A listing form of a git write command: `git stash list|show`, `git worktree
 // list`, `git submodule status`, and `git tag` with no name or with -l/-n/--list.
 function gitListing(w) {
@@ -197,7 +231,7 @@ export function classifySegment(seg, extra = null) {
   if (!p) return 'other';
   if (p === 'cd' || p === 'pushd') return 'cd';
   if (/(^|\/)run\.mjs$/.test(p) || /(^|\/)run\.mjs$/.test(a ?? '') || p === 'run-tool') return 'wrapped';
-  if (asksForRecords(w)) return 'read';
+  if (asksForRecords(w) || isInteractive(w)) return 'read';
   if (extra && extra.test(seg.trim())) return 'exec';
   if (READ_PROGRAMS.has(p)) return 'read';
   if (p === 'git') return GIT_WRITE.has(a) && !gitListing(w) ? 'exec' : 'read';
@@ -385,6 +419,7 @@ export function plan(command, extra = null) {
   if (!segs || !segs.length) return null;
   // a `&` puts work in the background: leave the whole command alone
   if (segs.some((s) => s.op === '&')) return null;
+  if (segs.some((s) => hasRawMarker(s.text))) return null;
   // A wrapped pipeline runs in a new bash: it cannot see a shell variable or
   // function set earlier in the command, and control flow would be cut apart.
   if (segs.some((s) => SHELL_STATE.test(s.text))) return null;
