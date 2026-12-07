@@ -140,7 +140,7 @@ Required parsers:
 |---|---|---|
 | tap | `TAP version`, `^\s*not ok \d+` | each `not ok` line plus its indented YAML up to `...`, and the `# fail N` / `# pass` summary |
 | jest-vitest | `FAIL `, `●`, `×`/`✗`, `Test Files`, `Tests:` | each failing test block (from the `●`/`FAIL`/`×` line to the next test header or a blank-blank), and the summary lines |
-| playwright | `✘`, `\d+ failed` with `[chromium]`, `Error: expect(` | each failed test block plus the summary |
+| playwright | `✘`, a `N) [project] › file:line:col ›` failure header (project optional), `\d+ failed`, `Error: expect(` | each failed test block plus the summary |
 | tsc | `\(\d+,\d+\): error TS\d+` or `:\d+:\d+ - error TS\d+` | each error line plus its continuation lines (indented, or the code frame with `~~~`) |
 | eslint | file header line, then `^\s+\d+:\d+\s+error` | error lines with their file header; skip `warning` rows on failure |
 | nextjs-build | `Failed to compile`, `Type error:`, `Build error occurred` | from the marker to the next blank-blank, or 25 lines |

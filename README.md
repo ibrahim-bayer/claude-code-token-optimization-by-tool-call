@@ -368,6 +368,10 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
 
+## Changes in 0.4.3
+
+- **Playwright output is recognised without named projects.** The `line` and `dot` reporters fell back to the generic profile when the config had no project names, or a name with a space (`Mobile Safari`). A failure is now recognised by its `file:line:col ›` location, with or without `[project] ›` in front.
+
 ## Changes in 0.4.2
 
 Found by measuring the 0.4.1 hook on real commands (be repo jest, tsc, eslint, prettier, git):
