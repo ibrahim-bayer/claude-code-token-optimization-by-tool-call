@@ -368,6 +368,11 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
 
+## Changes in 0.4.4
+
+- **A boxed warning shows its message.** With `showWarning`, pnpm's `╭ Warning ───╮` box was reported as its top border alone, so the text inside (`Ignored build scripts: …`) was lost. A closed box with a warning title is now one warning line: the title, then the message.
+- **`hookDecision` works without `runPath`.** A library host that passed none got a `TypeError`. It now defaults to the package's own `bin/run.mjs`.
+
 ## Changes in 0.4.3
 
 - **Playwright output is recognised without named projects.** The `line` and `dot` reporters fell back to the generic profile when the config had no project names, or a name with a space (`Mobile Safari`). A failure is now recognised by its `file:line:col ›` location, with or without `[project] ›` in front.

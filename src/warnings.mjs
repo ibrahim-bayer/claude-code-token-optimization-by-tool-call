@@ -22,17 +22,42 @@ export function normalizeWarning(line) {
     .replace(/\d+/g, 'N');
 }
 
+// pnpm prints some warnings in a box: the top border only names it, the message is inside.
+const BOX_TOP = /^\s*[╭┌╔]([^╮┐╗]*)[╮┐╗]\s*$/;
+const BOX_ROW = /^\s*[│║](.*)[│║]\s*$/;
+const BOX_END = /^\s*[╰└╚]/;
+
+// The box that starts at lines[i] as one line, or null when it is not a closed box.
+function boxAt(lines, i) {
+  const top = BOX_TOP.exec(lines[i]);
+  if (!top) return null;
+  const body = [];
+  for (let j = i + 1; j < lines.length; j++) {
+    if (BOX_END.test(lines[j])) {
+      const title = top[1].replace(/[─━═]+/g, ' ').trim();
+      return { text: `${title}: ${body.join(' ')}`, end: j };
+    }
+    const row = BOX_ROW.exec(lines[j]);
+    if (!row) return null;
+    if (row[1].trim()) body.push(row[1].trim());
+  }
+  return null;
+}
+
 export function groupWarnings(lines) {
   const groups = new Map();
   let total = 0;
-  lines.forEach((l, i) => {
-    if (!isWarning(l)) return;
+  for (let i = 0; i < lines.length; i++) {
+    if (!isWarning(lines[i])) continue;
+    const box = boxAt(lines, i);
+    const text = box ? box.text : lines[i];
     total++;
-    const key = normalizeWarning(l);
+    const key = normalizeWarning(text);
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { key, first: l, lines: [] }));
+    if (!g) groups.set(key, (g = { key, first: text, lines: [] }));
     g.lines.push(i + 1);
-  });
+    if (box) i = box.end;
+  }
   return { total, groups: [...groups.values()] };
 }
 

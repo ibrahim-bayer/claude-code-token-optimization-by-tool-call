@@ -6,6 +6,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// A library host calls decide() without knowing where the package is installed.
+const PACKAGED_RUN = fileURLToPath(new URL('../bin/run.mjs', import.meta.url));
 
 // Claude Code checks permissions against the rewritten command, so a user's
 // `Bash(npm test:*)` rule no longer matches once the command is wrapped. The
@@ -647,7 +651,7 @@ export function decide(event, opts = {}) {
 
   const bashMs = bashTimeoutMs(input.timeout, env);
   const timeoutSec = Math.max(1, Math.floor(bashMs / 1000) - TIMEOUT_MARGIN_SEC);
-  const runPath = opts.runPath;
+  const runPath = opts.runPath ?? PACKAGED_RUN;
   const command = p
     .map((x) => (x.wrap ? `node ${shq(runPath)} --explain-success --timeout ${timeoutSec} -- ${shq(x.text)}` : x.text) + (x.op ? ` ${x.op === '\n' ? ';' : x.op}` : ''))
     .join(' ');
