@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// run [--raw] [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
+// run [--raw] [--show-warning] [--explain-success] [--filtered] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
 // run [options] -- <program> <arg>...   (several words: each is one argument, quoted for bash)
 // run --last
 import os from 'node:os';
 import { run, lastLog, DEFAULT_TIMEOUT_SEC } from '../src/exec.mjs';
 import { extract, DEFAULT_BUDGET, largeOutputThreshold } from '../src/extract.mjs';
 
-const USAGE = `usage: run [--raw] [--show-warning] [--explain-success] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
+const USAGE = `usage: run [--raw] [--show-warning] [--explain-success] [--filtered] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
        run [options] -- <program> <arg>...
        run --last`;
 
@@ -25,7 +25,7 @@ function fail(msg) {
 }
 
 export function parseArgs(argv, env = process.env) {
-  const opts = { raw: false, showWarning: false, explainSuccess: false, cwd: undefined, timeoutSec: DEFAULT_TIMEOUT_SEC, budgetChars: DEFAULT_BUDGET, largeOutputBytes: largeOutputThreshold(env), last: false, command: null };
+  const opts = { raw: false, showWarning: false, explainSuccess: false, filtered: false, cwd: undefined, timeoutSec: DEFAULT_TIMEOUT_SEC, budgetChars: DEFAULT_BUDGET, largeOutputBytes: largeOutputThreshold(env), last: false, command: null };
   let i = 0;
   const num = (name, v) => {
     const n = Number(v);
@@ -41,6 +41,7 @@ export function parseArgs(argv, env = process.env) {
     if (a === '--raw') opts.raw = true;
     else if (a === '--show-warning') opts.showWarning = true;
     else if (a === '--explain-success') opts.explainSuccess = true;
+    else if (a === '--filtered') opts.filtered = true;
     else if (a === '--last') opts.last = true;
     else if (a === '--cwd') opts.cwd = argv[++i] ?? fail('--cwd needs a directory');
     else if (a === '--timeout') opts.timeoutSec = num('--timeout', argv[++i]);
@@ -97,6 +98,7 @@ async function main() {
         budgetChars: opts.budgetChars,
         showWarning: opts.showWarning,
         explainSuccess: opts.explainSuccess,
+        filtered: opts.filtered,
         largeOutputBytes: opts.largeOutputBytes,
       });
   process.stdout.write(out + '\n');

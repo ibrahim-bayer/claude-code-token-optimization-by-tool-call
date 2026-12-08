@@ -52,7 +52,7 @@ test('decide: keeps cd and reads outside, maps the Bash timeout to run --timeout
   const u = out.hookSpecificOutput;
   assert.equal(u.permissionDecision, 'allow');
   assert.equal(u.updatedInput.description, 'tests');
-  assert.equal(u.updatedInput.command, `cd /app && node '${RUN}' --explain-success --timeout 55 -- 'npm test -- -t '\\''it works'\\'' 2>&1 | tail -40' ; git log -1`);
+  assert.equal(u.updatedInput.command, `cd /app && node '${RUN}' --explain-success --filtered --timeout 55 -- 'npm test -- -t '\\''it works'\\'' 2>&1 | tail -40' ; git log -1`);
   // the quoted body survives a real shell round trip
   const body = /-- ('.*') ; git/.exec(u.updatedInput.command)[1];
   const r = spawnSync('bash', ['-c', `printf %s ${body}`]);
@@ -99,10 +99,10 @@ test('bin/hook.mjs: end to end, and the wrapped command runs', () => {
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
   event.tool_input.command = `cd ${dir} && node --test`;
-  fs.writeFileSync(path.join(dir, 'a.test.mjs'), "import t from 'node:test'; t('ok', () => {});\n");
+  fs.writeFileSync(path.join(dir, 'a.test.mjs'), "import t from 'node:test'; t('ok', () => {}); console.log('noise'.repeat(100));\n");
   r = spawnSync('node', [hook], { input: JSON.stringify(event), encoding: 'utf8' });
   const cmd = JSON.parse(r.stdout).hookSpecificOutput.updatedInput.command;
-  const ran = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', env: { ...process.env, RUN_TOOL_LOG_DIR: dir } });
+  const ran = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined, RUN_TOOL_LOG_DIR: dir } });
   assert.equal(ran.status, 0);
   assert.match(ran.stdout, /^0 \(exit 0; \d+ lines? of output hidden by run-tool; log=\S+\)\n$/);
   // malformed input never blocks the tool call
@@ -121,8 +121,8 @@ test('plan: shell state and control flow leave the whole command alone', () => {
 test('hook mode: a success says what happened in one line', async () => {
   const { extract } = await import('../src/extract.mjs');
   assert.equal(extract('a\n\nb\n', { exitCode: 0 }), '0');
-  const long = 'some output line number one\n'.repeat(4);
-  assert.equal(extract(long, { exitCode: 0, explainSuccess: true, logPath: '/l/x.log' }), '0 (exit 0; 4 lines of output hidden by run-tool; log=/l/x.log)');
+  const long = 'some output line number one\n'.repeat(12);
+  assert.equal(extract(long, { exitCode: 0, explainSuccess: true, logPath: '/l/x.log' }), '0 (exit 0; 12 lines of output hidden by run-tool; log=/l/x.log)');
   assert.equal(extract('', { exitCode: 0, explainSuccess: true, logPath: '/l/x.log' }), '0 (exit 0, no output)');
   assert.match(decide(ev('npm test'), { runPath: RUN, rules: ALLOW_ALL, env: {} }).hookSpecificOutput.updatedInput.command, / --explain-success --timeout 115 /);
 });

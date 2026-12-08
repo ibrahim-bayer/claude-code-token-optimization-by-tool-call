@@ -110,7 +110,7 @@ The results are reported in full, including the parts that did not go our way.
 ## CLI
 
 ```
-node bin/run.mjs [--raw] [--show-warning] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
+node bin/run.mjs [--raw] [--show-warning] [--explain-success] [--filtered] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
 node bin/run.mjs [options] -- <program> <arg>...   # an argument list, each argument quoted
 node bin/run.mjs --last          # print the path of the latest log
 ```
@@ -118,6 +118,7 @@ node bin/run.mjs --last          # print the path of the latest log
 - The command runs as `bash -o pipefail -c <command>`, with stdout and stderr merged in arrival order.
 - **One word after `--` is a shell string**, run as written: `run -- 'npm test 2>&1 | tail -5'`. **Several words are an argument list**, as your shell split them, and each is quoted again: `run -- printf '%s\n' 'a; b'` prints `a; b` and runs nothing else.
 - The CLI exits with the command's exit code.
+- **`--explain-success` and `--filtered` are what the hook passes.** A success then says what happened, or shows the output (see [Claude Code hook](#claude-code-hook)). Without them a success is `0`.
 - **`--raw` is the per-call opt-out.** It prints the whole cleaned output, as the log holds it, instead of `0` or the error extract. The log is still written and the exit code is the command's. Use it when you need the full output of this one call; the next call is summarised again. Without it an agent that needs the output tends to `cat` the log, which costs a second call.
 - The default timeout is 600 s. On timeout:
   - The whole process group gets SIGTERM, then SIGKILL 5 s later.
@@ -228,7 +229,9 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
 - **Never wrapped either: output that is the record you asked for**, even from an executor, because exit 0 still carries the payload:
   - help and version: `--help`, `-h`, `--version`, or a `help` subcommand or target (`make help`, `go help test`);
   - machine-readable output: `--json`, `-json` (`go test -json`), `--format json`, `-f json`, `--reporter=json`, `--message-format=json` and the like;
-  - logs: a `log`/`logs` subcommand, script or target among the leading words (`pnpm logs`, `npm run logs`, `pnpm dev:logs`, `docker compose logs`).
+  - logs: a `log`/`logs` subcommand, script or target among the leading words (`pnpm logs`, `npm run logs`, `pnpm dev:logs`, `docker compose logs`);
+  - dry runs: `--dry-run` anywhere, `-n` of `git add|rm|mv|push`, `git worktree prune`, `make` and `ninja`;
+  - reports: `--coverage`, `--cov` (not `--coverage=false`), `git apply --stat|--numstat|--summary`, `tsc --diagnostics|--extendedDiagnostics|--traceResolution`.
 - **Never wrapped either: interactive and run-until-stopped forms**, even from an executor, because nothing is finished when the call returns:
   - watch modes: `--watch`, `--watchAll` (not `--watch=false`), `tsc -w`, `gradle --continuous` / `-t`, and a script or target whose name says `watch` or `serve` (`npm run test:watch`, `make test-watch`). A script that watches under a plain name (`"test": "jest --watch"`) cannot be told from a normal one;
   - interactive modes: `--interactive`, `--ui` (`playwright test --ui`, `vitest --ui`), `playwright test --debug`, `--pdb`, `--inspect`, `--inspect-brk`, `git rebase -i`, `git add -i|-p`, `git checkout|restore|reset|stash|commit -p`, `pnpm update -i`;
@@ -246,7 +249,11 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
   - ANSI-C quoting (`$'…'`, `$"…"`).
 
   A wrapped pipeline runs in a new bash and could not see shell state. The rest is refused because a wrapped pipeline becomes one quoted argument of run: a comment would swallow its closing quote and let the rest of the line run unwrapped, and a permission rule can no longer see what is nested inside it. A command the hook leaves alone runs exactly as written and goes through Claude Code's normal permission check.
-- **Output on success:** the hook passes `--explain-success`, so a success prints one line: `0 (exit 0; N lines of output hidden by run-tool; log=…)`. With a bare `0`, an agent that never asked for run took the `0` as the command's own output. It went looking for the real output: it re-ran installs and inspected the package-manager binary.
+- **Output on success:** the hook passes `--explain-success`, so a success prints one line: `0 (exit 0; N lines of output hidden by run-tool; log=…)`. With a bare `0`, an agent that never asked for run took the `0` as the command's own output. It went looking for the real output: it re-ran installs and inspected the package-manager binary. Some output is still shown:
+  - up to 300 characters: it is shown as it is (the new commit, where HEAD is now);
+  - a pipeline (the hook adds `--filtered`): the agent's own filter chose this output, so it is shown as it is up to the budget (6000 characters), and hidden above that;
+  - `git push`: the server's `remote:` lines are kept under the line;
+  - `prettier --write` called by name: the files it wrote are named under the line (at most 20). This relies on Prettier marking the others `(unchanged)`, as 3.7 does.
 - **Timeout:** the Bash tool's `timeout` becomes `--timeout` minus 5 s. Without one, the hook uses `BASH_DEFAULT_TIMEOUT_MS` (else 120 s), and caps a given `timeout` at `BASH_MAX_TIMEOUT_MS` (else 600 s), as the Bash tool does. run kills its process group before the Bash tool gives up. When one command has several wrapped pipelines, each gets that limit on its own. So a long first pipeline can still leave the Bash tool's limit to cut off a later one.
 
 ### Permissions
@@ -367,6 +374,17 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 ```
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
+
+## Changes in 0.4.5
+
+Found by replaying 100 real Bash calls of an agent. The first two changes show more than 0.4.4 did: on the 62 replayed results, 16 successes are hidden instead of 30, and the results are 17,082 characters instead of 15,716 (131,128 unfiltered).
+
+- **A pipeline's output is shown.** `npm test | grep -E "^# (tests|fail)"` and `… | tail -40` succeeded as one hidden line, although the agent had already chosen what to read. The hook now passes `--filtered`, and such a success is shown as it is up to the budget.
+- **A small success is shown.** Up to 300 characters, so a commit keeps its hash and a checkout says where HEAD is.
+- **`prettier --write` names the files it wrote**, instead of only counting hidden lines.
+- **Options after `run` are not the script name.** `pnpm run --silent build:libs` and `npm run -s lint` were never wrapped.
+- **Dry runs and reports are left alone:** `git add -n`, `git push --dry-run`, `make -n`, `git apply --stat`, `jest --coverage`, `tsc --extendedDiagnostics` and the like.
+- **Upgrading a custom host:** if you pass your own `runPath` to `hookDecision`, that `run.mjs` must be 0.4.5 or later: an older one does not know `--filtered` and would run it as the command.
 
 ## Changes in 0.4.4
 

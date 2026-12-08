@@ -28,7 +28,7 @@ test('--watch is a watch flag, --watch=false is not', () => {
   assert.equal(kind('vitest run --watch=false'), 'exec');
 });
 
-const PUSH = 'Enumerating objects: 5, done.\nremote: \nremote: To create a merge request for feat/x, visit:\nremote:   https://gitlab.example/g/p/-/merge_requests/new?x=1\nremote: \nTo gitlab.example:g/p.git\n * [new branch]      feat/x -> feat/x\n';
+const PUSH = 'Enumerating objects: 5, done.\nCounting objects: 100% (5/5), done.\nDelta compression using up to 8 threads\nCompressing objects: 100% (3/3), done.\nWriting objects: 100% (3/3), 312 bytes | 312.00 KiB/s, done.\nTotal 3 (delta 2), reused 0 (delta 0), pack-reused 0\nremote: \nremote: To create a merge request for feat/x, visit:\nremote:   https://gitlab.example/g/p/-/merge_requests/new?x=1\nremote: \nTo gitlab.example:g/p.git\n * [new branch]      feat/x -> feat/x\n';
 
 test('a successful git push keeps the server\'s remote: lines', () => {
   const out = extract(PUSH, { exitCode: 0, command: 'git push -u origin feat/x', explainSuccess: true, logPath: '/l.log' });
@@ -57,16 +57,16 @@ test('a tool called by path is the tool it names', () => {
   assert.equal(kind('./gradlew test'), 'exec');
 });
 
-test('a success no longer than its explanation line is shown as it is', () => {
+test('a small success is shown as it is', () => {
   const o = { exitCode: 0, explainSuccess: true, logPath: '/home/u/.cache/run-tool/logs/20261206T100000-1-x.log' };
   assert.equal(extract('Checking formatting...\nAll matched files use Prettier code style!\n', o), 'Checking formatting...\nAll matched files use Prettier code style!');
   assert.equal(extract('ok\n', o), 'ok');
   // bigger output is still one line; the bare form (CLI, MCP) stays `0`
-  assert.match(extract('x\n'.repeat(80), o), /^0 \(exit 0; 80 lines of output hidden by run-tool; log=/);
+  assert.match(extract('x\n'.repeat(200), o), /^0 \(exit 0; 200 lines of output hidden by run-tool; log=/);
   assert.equal(extract('ok\n', { exitCode: 0 }), '0');
   assert.equal(extract('', o), '0 (exit 0, no output)');
   // a push keeps its remote: lines whether or not the output is small
-  assert.match(extract('remote: https://x/mr/1\n'.repeat(1) + 'a\n'.repeat(80), { ...o, command: 'git push' }), /\nremote: https:\/\/x\/mr\/1$/);
+  assert.match(extract('remote: https://x/mr/1\n'.repeat(1) + 'a\n'.repeat(200), { ...o, command: 'git push' }), /\nremote: https:\/\/x\/mr\/1$/);
 });
 
 import { slug } from '../src/exec.mjs';

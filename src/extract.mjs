@@ -1,7 +1,9 @@
 // extract(text, opts) -> string. Pure: no I/O.
 //
 // Success (exit 0): `0`, or `0` plus a warnings section when showWarning, plus
-// the `remote:` lines of a `git push`.
+// the `remote:` lines of a `git push`. With explainSuccess (the hook) a small or
+// already filtered output is shown instead, and `prettier --write` names the
+// files it wrote.
 // Failure: a header line, then either the whole (short) output or a set of
 // `L<a>-L<b>:` blocks chosen by parser, within budgetChars.
 import { toLines, cutLine } from './clean.mjs';
@@ -214,18 +216,47 @@ export function remoteLines(text, command) {
   return [...seen].join('\n');
 }
 
+// The files `prettier --write` changed: the agent has to read them again
+// before it edits, and the success line alone does not say which they are.
+const PRETTIER_WRITE = /\bprettier\b[^|;&]*\s(--write|-w)(\s|=|$)/;
+const PRETTIER_FILE = /^(\S.*\.[A-Za-z0-9]+) \d+(?:\.\d+)?m?s((?: \((?:unchanged|cached)\))*)$/;
+const REWRITTEN_MAX = 20;
+export function rewrittenLines(text, command) {
+  if (!PRETTIER_WRITE.test(command)) return '';
+  let total = 0;
+  const written = [];
+  for (const l of toLines(text)) {
+    const m = PRETTIER_FILE.exec(l.trim());
+    if (!m) continue;
+    total++;
+    if (!m[2]) written.push(m[1]);
+  }
+  if (!total) return '';
+  const head = `prettier wrote ${written.length} of ${total} files`;
+  if (!written.length) return head;
+  const rest = written.length - REWRITTEN_MAX;
+  const more = rest > 0 ? [`… +${rest} more (see log)`] : [];
+  return [`${head}:`, ...written.slice(0, REWRITTEN_MAX).map((f) => cutLine(f)), ...more].join('\n');
+}
+
+// An explained success this small is shown as it is: hiding it saves a few
+// tokens and loses what only it says (the new commit, where HEAD is now).
+export const SMALL_SUCCESS_CHARS = 300;
+
 export function extract(text, opts = {}) {
-  const { exitCode = 1, command = '', logPath = '', budgetChars = DEFAULT_BUDGET, timedOut = false, showWarning = false, explainSuccess = false, largeOutputBytes = LARGE_OUTPUT_BYTES } = opts;
+  const { exitCode = 1, command = '', logPath = '', budgetChars = DEFAULT_BUDGET, timedOut = false, showWarning = false, explainSuccess = false, filtered = false, largeOutputBytes = LARGE_OUTPUT_BYTES } = opts;
   let big = largeOutputLine(text, largeOutputBytes);
   // The reader needs the log path to read ranges. A failure this large always has
   // it in its header and an explained success in its line; a bare `0` does not.
   if (big && logPath && exitCode === 0 && !timedOut && !explainSuccess) big += ` log=${logPath}`;
   if (exitCode === 0 && !timedOut) {
     const ok = explainSuccess ? successLine(text, logPath) : '0';
-    // Output no longer than the line that explains it is cheaper shown as it is.
+    // Shown as it is: output that is small, or no longer than the line that
+    // explains it, or, up to the budget, what the agent's own filters chose.
     const shown = explainSuccess ? text.trim() : '';
-    if (shown && !isBinary(shown) && shown.length <= ok.length) return shown;
-    const parts = [ok, remoteLines(text, command), big];
+    const showMax = Math.max(ok.length, filtered ? budgetChars : Math.min(SMALL_SUCCESS_CHARS, budgetChars));
+    if (shown && !isBinary(shown) && shown.length <= showMax) return shown;
+    const parts = [ok, remoteLines(text, command), explainSuccess ? rewrittenLines(text, command) : '', big];
     if (showWarning) parts.push(extractWarnings(text, { budgetChars, logPath }));
     return parts.filter(Boolean).join('\n');
   }

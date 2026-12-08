@@ -171,8 +171,15 @@ const RECORD_FLAGS = new Set(['--help', '-h', '--version']);
 const JSON_FLAG = /^--?json(=|$)|^--?[\w-]*(format|reporter|output)[\w-]*=(\w+[-:])?json/i;
 const JSON_VALUE_FLAG = /^(--?[\w-]*(format|reporter|output)[\w-]*|-o|-f)$/i;
 
+// A dry run and a coverage report are the answer too; `--coverage=false` is not one.
+const REPORT_FLAG = /^--(?:dry-run|dryRun|coverage|cov|experimental-test-coverage)(?:=(.*))?$/;
+function isReportFlag(x) {
+  const m = REPORT_FLAG.exec(x);
+  return !!m && !/^(false|0|no|off|none)$/i.test(m[1] ?? '');
+}
+
 export function asksForRecords(w) {
-  if (w.some((x) => RECORD_FLAGS.has(x) || JSON_FLAG.test(x))) return true;
+  if (w.some((x) => RECORD_FLAGS.has(x) || JSON_FLAG.test(x) || isReportFlag(x))) return true;
   if (w.some((x, i) => i > 0 && /^json/i.test(x) && JSON_VALUE_FLAG.test(w[i - 1]))) return true;
   // a `help` or `log`/`logs` subcommand, script or target among the leading words
   // (only up to the first flag: `npm test -- -t log` is a test filter, not a log)
@@ -229,6 +236,26 @@ function gitListing(w) {
   return args.some((x) => /^(-l|--list|-n\d*|--contains|--no-contains|--points-at|--merged|--no-merged)(=|$)/.test(x)) || !args.some((x) => !x.startsWith('-'));
 }
 
+// `-n` is --dry-run only for these: for commit it is --no-verify, for fetch
+// --no-tags, for merge --no-stat.
+const GIT_N_IS_DRY_RUN = new Set(['add', 'rm', 'mv', 'push']);
+const SHORT_N = /^-[a-zA-Z]*n[a-zA-Z]*$/;
+// A git write command asked only what it would do, or what a patch holds.
+function gitReports(w) {
+  const [, a, b] = w;
+  if (a === 'apply') return w.some((x) => ['--stat', '--numstat', '--summary'].includes(x));
+  return (GIT_N_IS_DRY_RUN.has(a) || (a === 'worktree' && b === 'prune')) && w.some((x) => SHORT_N.test(x));
+}
+
+// The script of `run [options] <script>`: the first word that is not an option
+// or an option's value. npm's -w names a workspace; pnpm's -w takes no value.
+const RUN_VALUE_FLAGS = new Set(['-C', '--dir', '--prefix', '--filter', '-F', '--cwd', '--workspace', '--reporter', '--loglevel']);
+function scriptAfterRun(w) {
+  let i = 2;
+  while (i < w.length && w[i].startsWith('-')) i += RUN_VALUE_FLAGS.has(w[i]) || (w[0] === 'npm' && w[i] === '-w') ? 2 : 1;
+  return w[i];
+}
+
 /** 'exec' | 'read' | 'cd' | 'wrapped' | 'other' for one segment. */
 export function classifySegment(seg, extra = null) {
   const w = programOf(seg);
@@ -245,7 +272,7 @@ export function classifySegment(seg, extra = null) {
   if (asksForRecords(w) || isInteractive(w)) return 'read';
   if (extra && extra.test(seg.trim())) return 'exec';
   if (READ_PROGRAMS.has(p)) return 'read';
-  if (p === 'git') return GIT_WRITE.has(a) && !gitListing(w) ? 'exec' : 'read';
+  if (p === 'git') return GIT_WRITE.has(a) && !gitListing(w) && !gitReports(w) ? 'exec' : 'read';
   // A runner of another program (`npx tsc`, `pnpm exec jest`, `uv run pytest`,
   // `bundle exec rspec`) is what it runs: `npx tsx script.ts` prints data.
   const inner = delegated(w);
@@ -255,8 +282,8 @@ export function classifySegment(seg, extra = null) {
     if (PM_READ.has(a)) return 'read';
     if (PM_EXEC.has(a)) return 'exec';
     // `npm run x`, `pnpm x`: a script is exec when its name says pass/fail work
-    const script = a === 'run' || a === 'run-script' ? b : a === 'workspace' ? w[3] : a;
-    return script && isWorkName(script) && !isWatchName(script) ? 'exec' : 'other';
+    const script = a === 'run' || a === 'run-script' ? scriptAfterRun(w) : a === 'workspace' ? w[3] : a;
+    return script && isWorkName(script) && !isWatchName(script) && !/(^|:)(logs?|help)$/.test(script) ? 'exec' : 'other';
   }
   if (p === 'node' || p === 'deno') return w.includes('--test') || a === 'test' ? 'exec' : 'other';
   if (/^python(3(\.\d+)?)?$/.test(p)) return a === '-m' && PY_MODULES.has(b) ? 'exec' : 'other';
@@ -282,6 +309,7 @@ export function classifySegment(seg, extra = null) {
   if (!TOOLS.has(p)) return 'other';
   // a watch mode runs until the timeout and hides its output the whole time
   if (w.some(isWatchFlag) || (WATCH_W.has(p) && w.includes('-w'))) return 'other';
+  if ((p === 'make' || p === 'ninja') && w.includes('-n')) return 'read'; // dry run
   if (TASK_RUNNERS.has(p)) {
     const targets = taskTargets(w);
     if (targets.some(isWatchName)) return 'other';
@@ -376,7 +404,7 @@ const TOOL_RULES = {
   cypress: (_, a) => ['run', 'install', 'verify'].includes(a),
   vitest: (args, a) => !['list', 'dev', 'watch'].includes(a),
   jest: (args) => !args.some((x) => ['--listTests', '--showConfig'].includes(x)),
-  tsc: (args) => !args.some((x) => ['--showConfig', '--listFiles', '--listFilesOnly', '--explainFiles'].includes(x)),
+  tsc: (args) => !args.some((x) => ['--showConfig', '--listFiles', '--listFilesOnly', '--explainFiles', '--diagnostics', '--extendedDiagnostics', '--traceResolution'].includes(x)),
   'vue-tsc': (args) => !args.some((x) => x === '--showConfig'),
   eslint: (args) => !args.some((x) => /^--print-config/.test(x)),
   // without --check/--write, prettier prints the formatted file
@@ -440,7 +468,7 @@ export function bashTimeoutMs(requested, env = process.env) {
  * and anything unknown stay in the outer shell untouched. A pipeline is
  * wrapped when it starts with an executor and every later stage is a filter
  * (`npm test 2>&1 | tail -80`): run's pipefail then reports the executor's
- * exit code, and a success still prints `0`.
+ * exit code, and a success shows what the filters chose when it fits the budget.
  */
 export function plan(command, extra = null) {
   const segs = splitSegments(command);
@@ -653,7 +681,8 @@ export function decide(event, opts = {}) {
   const timeoutSec = Math.max(1, Math.floor(bashMs / 1000) - TIMEOUT_MARGIN_SEC);
   const runPath = opts.runPath ?? PACKAGED_RUN;
   const command = p
-    .map((x) => (x.wrap ? `node ${shq(runPath)} --explain-success --timeout ${timeoutSec} -- ${shq(x.text)}` : x.text) + (x.op ? ` ${x.op === '\n' ? ';' : x.op}` : ''))
+    // a pipeline's output is what the agent's own filter chose: --filtered shows it
+    .map((x) => (x.wrap ? `node ${shq(runPath)} --explain-success${x.stages.length > 1 ? ' --filtered' : ''} --timeout ${timeoutSec} -- ${shq(x.text)}` : x.text) + (x.op ? ` ${x.op === '\n' ? ';' : x.op}` : ''))
     .join(' ');
   const out = { hookEventName: 'PreToolUse', updatedInput: { ...input, command } };
   if (decision) {
