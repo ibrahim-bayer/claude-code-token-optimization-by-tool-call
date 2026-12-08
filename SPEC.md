@@ -3,7 +3,7 @@
 This is the contract the tool was built from: a coding agent (`claude -p`, non-interactive) implemented it, then the result was reviewed, tested on held-out data and fixed by hand (see README § Changes after independent review).
 
 A command runner for coding agents that keeps command output out of the model's context.
-Success returns `0`. Failure returns a deterministic extract of the error, never a model summary.
+Success returns `0` (see § Success for the exceptions). Failure returns a deterministic extract of the error, never a model summary.
 The full output always goes to a log file on disk, and the extract points into it by line number.
 
 It is a general tool: it must work for any project and language, not just one repo.
@@ -65,7 +65,9 @@ README.md              usage, MCP registration example (documentation only)
 ### Success (exit 0)
 
 - When `showWarning` is false: exactly `0`. Nothing else, not even the log path. The CLI prints `0\n`.
-- When `showWarning` is true and there are no warnings: exactly `0`.
+  - Exception: skipped, todo or retried tests, a test run in which nothing passed, or warnings: `0 (42 passed, 3 skipped, 1 retried; log=<path>)`.
+  - Exception: a command that changes state (migration, deploy, publish) returns its whole output, up to 30,000 characters.
+- When `showWarning` is true and there are no warnings (and no exception above): exactly `0`.
 - When `showWarning` is true and there are warnings:
 
 ```

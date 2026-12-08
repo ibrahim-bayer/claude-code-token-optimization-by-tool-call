@@ -1,12 +1,16 @@
 // extract(text, opts) -> string. Pure: no I/O.
 //
-// Success (exit 0): `0`, or `0` plus a warnings section when showWarning, plus
-// the `remote:` lines of a `git push`. With explainSuccess (the hook) a small or
-// already filtered output is shown instead, and `prettier --write` names the
-// files it wrote.
+// Success (exit 0): `0`, or `0 (…counts)` when tests were skipped or retried or
+// something warned, or `0` plus a warnings section when showWarning, plus the
+// lines of a git write that say what it did. With explainSuccess (the hook) a
+// small or already filtered output is shown instead, and `prettier --write`
+// names the files it wrote.
 // Failure: a header line, then either the whole (short) output or a set of
 // `L<a>-L<b>:` blocks chosen by parser, within budgetChars.
+// A command that changes state (a migration, a deploy) keeps all of its output.
 import { toLines, cutLine } from './clean.mjs';
+import { changesState } from './hook.mjs';
+import { signals, signalText, needsAttention } from './signals.mjs';
 import { pickParser, generic, npmPnpm } from './parsers/index.mjs';
 import { renderBlocks, collapseConsecutive, droppedLine, mergeRanges } from './format.mjs';
 import { extractWarnings, isWarning } from './warnings.mjs';
@@ -239,24 +243,68 @@ export function rewrittenLines(text, command) {
   return [`${head}:`, ...written.slice(0, REWRITTEN_MAX).map((f) => cutLine(f)), ...more].join('\n');
 }
 
+// What a successful git write did: the new commit, where HEAD is, a commit a
+// rebase dropped. Dropped commits come first, so a cap never loses them.
+const GIT_RECORD_COMMAND = /\bgit\b[^|;&]*\s(commit|rebase|merge|cherry-pick|revert|pull|am)\b/;
+const GIT_DROPPED = /^(dropping [0-9a-f]{7,} |(warning: )?skipped previously applied commit )/;
+const GIT_DONE = /^(\[[^\]]*[0-9a-f]{7,40}\] |Successfully rebased |HEAD is now at |Updating [0-9a-f]+\.\.[0-9a-f]+)/;
+const GIT_LINES_MAX = 10;
+export function gitLines(text, command) {
+  if (!GIT_RECORD_COMMAND.test(command)) return '';
+  const dropped = [];
+  const done = [];
+  for (const l of toLines(text)) {
+    if (GIT_DROPPED.test(l)) dropped.push(cutLine(l));
+    else if (GIT_DONE.test(l)) done.push(cutLine(l.trimEnd()));
+  }
+  const all = [...dropped, ...done];
+  const rest = all.length - GIT_LINES_MAX;
+  return [...all.slice(0, GIT_LINES_MAX), ...(rest > 0 ? [`… +${rest} more (see log)`] : [])].join('\n');
+}
+
 // An explained success this small is shown as it is: hiding it saves a few
 // tokens and loses what only it says (the new commit, where HEAD is now).
 export const SMALL_SUCCESS_CHARS = 300;
 
+// A state-changing command's output is kept whole, up to what Claude Code's own
+// Bash tool keeps; beyond that its start and end, and where the rest is.
+export const WHOLE_MAX_CHARS = 30_000;
+function wholeOutput(text, { exitCode, timedOut, logPath, explainSuccess }) {
+  const ok = exitCode === 0 && !timedOut;
+  let body = text.replace(/\s+$/, '');
+  if (isBinary(body)) body = `[binary output: ${text.length} chars, not shown; see log=${logPath}]`;
+  else if (body.length > WHOLE_MAX_CHARS) {
+    const head = WHOLE_MAX_CHARS / 3;
+    const cut = body.length - WHOLE_MAX_CHARS;
+    body = `${body.slice(0, head)}\n… ${cut} chars cut by run-tool; full log=${logPath} …\n${body.slice(head + cut)}`;
+  }
+  if (ok) return body || (explainSuccess ? '0 (exit 0, no output)' : '0');
+  const h = header({ exitCode, profile: 'short', timedOut });
+  return body ? `${h}\n${body}` : h;
+}
+
 export function extract(text, opts = {}) {
   const { exitCode = 1, command = '', logPath = '', budgetChars = DEFAULT_BUDGET, timedOut = false, showWarning = false, explainSuccess = false, filtered = false, largeOutputBytes = LARGE_OUTPUT_BYTES } = opts;
+  if (changesState(command)) return wholeOutput(text, { exitCode, timedOut, logPath, explainSuccess });
   let big = largeOutputLine(text, largeOutputBytes);
+  const found = exitCode === 0 && !timedOut ? signals(text) : null;
+  const flagged = !!found && needsAttention(found);
   // The reader needs the log path to read ranges. A failure this large always has
-  // it in its header and an explained success in its line; a bare `0` does not.
-  if (big && logPath && exitCode === 0 && !timedOut && !explainSuccess) big += ` log=${logPath}`;
-  if (exitCode === 0 && !timedOut) {
-    const ok = explainSuccess ? successLine(text, logPath) : '0';
+  // it in its header, an explained success and a flagged one in their line; a
+  // bare `0` does not.
+  if (big && logPath && found && !explainSuccess && !flagged) big += ` log=${logPath}`;
+  if (found) {
+    // the warnings section of showWarning already gives their number
+    const counts = signalText(showWarning ? { ...found, warnings: 0 } : found);
+    let ok = '0';
+    if (explainSuccess) ok = successLine(text, logPath, counts);
+    else if (counts && flagged) ok = `0 (${counts}${logPath ? `; log=${logPath}` : ''})`;
     // Shown as it is: output that is small, or no longer than the line that
     // explains it, or, up to the budget, what the agent's own filters chose.
     const shown = explainSuccess ? text.trim() : '';
     const showMax = Math.max(ok.length, filtered ? budgetChars : Math.min(SMALL_SUCCESS_CHARS, budgetChars));
     if (shown && !isBinary(shown) && shown.length <= showMax) return shown;
-    const parts = [ok, remoteLines(text, command), explainSuccess ? rewrittenLines(text, command) : '', big];
+    const parts = [ok, gitLines(text, command), remoteLines(text, command), explainSuccess ? rewrittenLines(text, command) : '', big];
     if (showWarning) parts.push(extractWarnings(text, { budgetChars, logPath }));
     return parts.filter(Boolean).join('\n');
   }
@@ -345,10 +393,10 @@ export function largeOutputLine(text, threshold = LARGE_OUTPUT_BYTES) {
 // An agent that did not call run itself (the hook rewrote its command) reads a
 // bare `0` as the command's own output and goes looking for the real one: say
 // what happened, in one line.
-export function successLine(text, logPath) {
+export function successLine(text, logPath, counts = '') {
   const n = text ? toLines(text).filter((l) => l.trim()).length : 0;
   if (!n) return '0 (exit 0, no output)';
-  return `0 (exit 0; ${n} line${n === 1 ? '' : 's'} of output hidden by run-tool; log=${logPath})`;
+  return `0 (exit 0; ${counts ? `${counts}; ` : ''}${n} line${n === 1 ? '' : 's'} of output hidden by run-tool; log=${logPath})`;
 }
 
 // Binary output (a NUL byte, or many U+FFFD from invalid UTF-8) is noise to a reader.

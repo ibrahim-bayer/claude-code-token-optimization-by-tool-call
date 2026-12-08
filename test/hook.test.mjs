@@ -104,7 +104,7 @@ test('bin/hook.mjs: end to end, and the wrapped command runs', () => {
   const cmd = JSON.parse(r.stdout).hookSpecificOutput.updatedInput.command;
   const ran = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined, RUN_TOOL_LOG_DIR: dir } });
   assert.equal(ran.status, 0);
-  assert.match(ran.stdout, /^0 \(exit 0; \d+ lines? of output hidden by run-tool; log=\S+\)\n$/);
+  assert.match(ran.stdout, /^0 \(exit 0; 1 passed; \d+ lines? of output hidden by run-tool; log=\S+\)\n$/);
   // malformed input never blocks the tool call
   r = spawnSync('node', [hook], { input: '{not json', encoding: 'utf8' });
   assert.equal(r.status, 0);

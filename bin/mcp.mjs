@@ -10,8 +10,8 @@ export const PROTOCOL_VERSION = '2025-06-18';
 export const TOOL = {
   name: 'run',
   description: [
-    'Run a shell command and get back only what matters: `0` on success, or on failure a short deterministic extract of the error with L<n> line ranges into the full log on disk.',
-    'Use for commands where only pass/fail matters: tests, builds, installs, lint, typecheck, formatters, git commit/push/fetch/rebase/worktree, deploys, migrations.',
+    'Run a shell command and get back only what matters: `0` on success (with the counts of skipped or retried tests and warnings when there are any), or on failure a short deterministic extract of the error with L<n> line ranges into the full log on disk.',
+    'Use for commands where only pass/fail matters: tests, builds, installs, lint, typecheck, formatters, git commit/push/fetch/rebase/worktree. A command that changes state (migration, deploy, publish) returns its whole output.',
     'Do not use to read files or search code (cat, grep, sed, head, git diff/log/show), or when the stdout is the data you need (curl GET bodies, kubectl get, ls, jq, --help, --json output, logs): use the normal shell for those.',
     "On failure, read more of the log by line range (sed -n 'A,Bp' <log>), never the whole log.",
   ].join(' '),

@@ -2,7 +2,7 @@
 
 **run-tool** cuts the tokens AI coding agents spend reading shell output. It is a zero-dependency Node.js command runner that ships as a **Claude Code hook**, an **MCP server** and a CLI.
 
-- **Success:** a passing test, build, install, lint or `git push` returns one line instead of hundreds.
+- **Success:** a passing test, build, install, lint or `git push` returns one line instead of hundreds. That line still says what was skipped, retried or warned about. Migrations, deploys and publishes keep their whole output.
 - **Failure:** a failing one returns a **deterministic error extract**: the failing tests, compiler errors and stack frames that matter, with `L<a>-L<b>` line references into the full log on disk. It uses no LLM summary, so there is no extra model call and no invented error text.
 
 > Built by [IB Group](https://ibgroup.dev) while developing [LeanCart](https://leancart.global), and used there in day-to-day agent-driven development.
@@ -53,8 +53,8 @@ run-tool -- npm test
 ## What the agent sees (illustrative)
 
 ```
-$ npm test                     # 71 passing tests, 400 lines of logger output
-0 (exit 0; 412 lines of output hidden by run-tool; log=/home/me/.cache/run-tool/logs/…-npm-test.log)
+$ npm test                     # passing, 400 lines of logger output
+0 (exit 0; 42 passed, 3 skipped; 412 lines of output hidden by run-tool; log=/home/me/.cache/run-tool/logs/…-npm-test.log)
 
 $ npx tsc --noEmit             # short failure: the whole output, nothing added
 exit=2
@@ -103,7 +103,8 @@ The results are reported in full, including the parts that did not go our way.
 
 | Use it | Don't use it |
 |---|---|
-| commands where only pass/fail matters: tests, builds, installs, lint, typecheck, formatters, `git commit/push/fetch/rebase/worktree`, deploys, migrations | reading files or searching code (`cat`, `grep`, `sed`, `head`, `git diff/log/show`) |
+| commands where only pass/fail matters: tests, builds, installs, lint, typecheck, formatters, `git commit/push/fetch/rebase/worktree` | reading files or searching code (`cat`, `grep`, `sed`, `head`, `git diff/log/show`) |
+| | commands that change state (migrations, deploys, publishes): what they did is the record, so you want all of it |
 | | interactive or run-until-stopped commands (dev servers, watch modes, REPLs, `git rebase -i`): a one-line result says nothing there |
 | | commands whose stdout is the data you need (`curl` GET bodies, `kubectl get`, `ls`, `jq`, `--help`, `--json` output, logs), even when they exit 0 |
 
@@ -118,7 +119,8 @@ node bin/run.mjs --last          # print the path of the latest log
 - The command runs as `bash -o pipefail -c <command>`, with stdout and stderr merged in arrival order.
 - **One word after `--` is a shell string**, run as written: `run -- 'npm test 2>&1 | tail -5'`. **Several words are an argument list**, as your shell split them, and each is quoted again: `run -- printf '%s\n' 'a; b'` prints `a; b` and runs nothing else.
 - The CLI exits with the command's exit code.
-- **`--explain-success` and `--filtered` are what the hook passes.** A success then says what happened, or shows the output (see [Claude Code hook](#claude-code-hook)). Without them a success is `0`.
+- **`--explain-success` and `--filtered` are what the hook passes.** A success then says what happened, or shows the output (see [Claude Code hook](#claude-code-hook)). Without them a success is `0`, or `0 (42 passed, 3 skipped; log=…)` when tests were skipped or retried, none passed, or there were warnings.
+- **A migration, deploy or publish returns its whole output** (see [What it wraps](#what-it-wraps)), on success and on failure, up to 30,000 characters; above that the middle is cut and the log named.
 - **`--raw` is the per-call opt-out.** It prints the whole cleaned output, as the log holds it, instead of `0` or the error extract. The log is still written and the exit code is the command's. Use it when you need the full output of this one call; the next call is summarised again. Without it an agent that needs the output tends to `cat` the log, which costs a second call.
 - The default timeout is 600 s. On timeout:
   - The whole process group gets SIGTERM, then SIGKILL 5 s later.
@@ -223,9 +225,15 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
 - **Never wrapped:** reads (`cat`, `grep`, `git diff`, `git log`, `git status`, and the listing forms `git stash list|show`, `git worktree list`, `git submodule status`, `git tag`, `git tag -l`), unknown programs (`node script.js`, `curl`), and `run_in_background`.
 - **What counts as an executor** is narrower than "a build tool was named", because a script or target can just as well print data or serve forever:
   - a runner of another program (`npx`, `pnpm exec`, `pnpm dlx`, `bunx`, `uv run`, `poetry run`, `bundle exec`) counts as what it runs: `npx tsc` is wrapped, `npx tsx script.ts` is not;
-  - a package-manager script (`npm run x`, `pnpm x`) or a task-runner target (`make`, `gradle`, `mvn`, `nx`, `turbo`, `lerna`, `bazel`, `rake`, `sbt`) is wrapped when its name contains a work word: `test`, `build`, `lint`, `typecheck`, `check`, `format`, `compile`, `install`, `ci`, `e2e`, `migrate`, `deploy`, `generate`, … (`test:unit`, `check-types`, `build:libs`, `ktlintCheck`). `pnpm dev`, `npm start`, `pnpm db:dump`, `make print-vars`, `gradle dependencies` and `mvn dependency:tree` are not. A task runner with no target runs its default one and is wrapped;
+  - a package-manager script (`npm run x`, `pnpm x`) or a task-runner target (`make`, `gradle`, `mvn`, `nx`, `turbo`, `lerna`, `bazel`, `rake`, `sbt`) is wrapped when its name contains a work word: `test`, `build`, `lint`, `typecheck`, `check`, `format`, `compile`, `install`, `ci`, `e2e`, `generate`, … (`test:unit`, `check-types`, `build:libs`, `ktlintCheck`). `pnpm dev`, `npm start`, `pnpm db:dump`, `make print-vars`, `gradle dependencies` and `mvn dependency:tree` are not. A task runner with no target runs its default one and is wrapped;
   - tools with a server, watch or data mode are wrapped only for their work: `next build` but not `next dev`, `vite build` but not `vite`, `prettier --check|--write` but not `prettier file`, `go mod tidy` but not `go mod graph`, `uv pip install` but not `uv pip list`. Any `--watch` (and `tsc -w`) leaves the command alone;
   - `RUN_TOOL_HOOK_EXTRA` still marks anything else as an executor.
+- **Never wrapped either: commands that change state** outside the working copy. What a migration or a deploy did is the record, so they run as written:
+  - scripts, targets and script files named for it: `migrate`, `migration`, `deploy`, `release`, `publish`, `seed`, `rollback`, `provision`, `db:push`, `db:reset` (`pnpm run db:migrate`, `make deploy`, `./deploy.sh`, `node scripts/deploy.mjs`, `manage.py migrate`). A name that also says `test`, `lint`, `check`, `build`, `generate`, … is not one (`test:migrations`, `assembleRelease`);
+  - tools: `npm|pnpm|yarn|cargo|poetry publish`, `prisma migrate deploy|dev|reset`, TypeORM, Knex, Sequelize, Rails, Alembic, Flyway and Liquibase migrations, `kubectl apply|delete|…`, `helm install|upgrade|…`, `terraform apply|destroy`, `ansible-playbook`, `docker push`, `docker buildx … --push`, deploy CLIs such as `vercel` and `wrangler`;
+  - not counted: installs, builds, formatters, git writes and `docker compose up -d`.
+
+  A script that deploys under a plain name (`"ci": "… && deploy"`) cannot be told from a normal one.
 - **Never wrapped either: output that is the record you asked for**, even from an executor, because exit 0 still carries the payload:
   - help and version: `--help`, `-h`, `--version`, or a `help` subcommand or target (`make help`, `go help test`);
   - machine-readable output: `--json`, `-json` (`go test -json`), `--format json`, `-f json`, `--reporter=json`, `--message-format=json` and the like;
@@ -249,9 +257,10 @@ With Claude Code: `claude mcp add run-tool -- node /absolute/path/to/run-tool/bi
   - ANSI-C quoting (`$'…'`, `$"…"`).
 
   A wrapped pipeline runs in a new bash and could not see shell state. The rest is refused because a wrapped pipeline becomes one quoted argument of run: a comment would swallow its closing quote and let the rest of the line run unwrapped, and a permission rule can no longer see what is nested inside it. A command the hook leaves alone runs exactly as written and goes through Claude Code's normal permission check.
-- **Output on success:** the hook passes `--explain-success`, so a success prints one line: `0 (exit 0; N lines of output hidden by run-tool; log=…)`. With a bare `0`, an agent that never asked for run took the `0` as the command's own output. It went looking for the real output: it re-ran installs and inspected the package-manager binary. Some output is still shown:
+- **Output on success:** the hook passes `--explain-success`, so a success prints one line: `0 (exit 0; 42 passed, 3 skipped, 1 retried, 2 warnings; N lines of output hidden by run-tool; log=…)`, with only the counts that apply. Counts come from the runner's own summary (Jest, Vitest, Playwright, `node --test`, pytest, Mocha, cargo, RSpec, `go test -v`). A retry is counted only when the output says so (Playwright's `flaky`, pytest's `rerun`, Vitest's verbose `(retry xN)`): Jest and Vitest's default reporter print nothing about a retry that passed. With a bare `0`, an agent that never asked for run took the `0` as the command's own output. It went looking for the real output: it re-ran installs and inspected the package-manager binary. Some output is still shown:
   - up to 300 characters: it is shown as it is (the new commit, where HEAD is now);
   - a pipeline (the hook adds `--filtered`): the agent's own filter chose this output, so it is shown as it is up to the budget (6000 characters), and hidden above that;
+  - `git commit`, `rebase`, `merge`, `cherry-pick`, `revert`, `pull`, `am`: the new commit and any commit that was dropped or skipped are kept under the line;
   - `git push`: the server's `remote:` lines are kept under the line;
   - `prettier --write` called by name: the files it wrote are named under the line (at most 20). This relies on Prettier marking the others `(unchanged)`, as 3.7 does.
 - **Timeout:** the Bash tool's `timeout` becomes `--timeout` minus 5 s. Without one, the hook uses `BASH_DEFAULT_TIMEOUT_MS` (else 120 s), and caps a given `timeout` at `BASH_MAX_TIMEOUT_MS` (else 600 s), as the Bash tool does. run kills its process group before the Bash tool gives up. When one command has several wrapped pipelines, each gets that limit on its own. So a long first pipeline can still leave the Bash tool's limit to cut off a later one.
@@ -374,6 +383,14 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 ```
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
+
+## Changes in 0.4.6
+
+From reader feedback and a replay of 100 real Bash calls. A green line now carries more: the 70 successful results grew from 17,330 to 18,678 characters (133,683 unfiltered). The 30 failed results are unchanged.
+
+- **Skipped, retried and warned-about work is on the success line**: `0 (exit 0; 42 passed, 3 skipped, 1 retried; N lines … log=…)`. A run in which a name filter matched nothing says `0 passed`. The CLI and MCP bare form stays `0` only when there is nothing of this kind to say. Jest and Vitest's default reporter do not print a retry that passed, so it cannot be counted there.
+- **Migrations, deploys and publishes keep their full output.** The hook no longer wraps them, and the CLI and MCP return the whole output (up to 30,000 characters).
+- **A git write says what it did.** `commit`, `rebase`, `merge`, `cherry-pick`, `revert`, `pull` and `am` keep the new commit and any dropped or skipped one. Before, a rebase could drop a commit behind a success line.
 
 ## Changes in 0.4.5
 

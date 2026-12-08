@@ -45,9 +45,9 @@ test('groups by normalised form with counts and line refs', () => {
   );
 });
 
-test('success output: 0 alone without showWarning, 0 + section with it', () => {
+test('success output: 0 and the warning count without showWarning, 0 + section with it', () => {
   const text = 'compiling\nwarning: field `x` is never read\ndone\n';
-  assert.equal(extract(text, { exitCode: 0 }), '0');
+  assert.equal(extract(text, { exitCode: 0 }), '0 (1 warning)');
   assert.equal(extract('all clean\n', { exitCode: 0, showWarning: true, logPath: '/l.log' }), '0');
   assert.equal(extract(text, { exitCode: 0, showWarning: true, logPath: '/l.log' }), '0\nwarnings: 1 (1 unique) log=/l.log\nL2: warning: field `x` is never read');
 });

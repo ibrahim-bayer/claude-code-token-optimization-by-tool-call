@@ -1,5 +1,6 @@
 // Claude Code PreToolUse hook: route executor Bash commands (tests, builds,
-// installs, lint, git writes) through run, so a success costs `0` in context.
+// installs, lint, git writes) through run, so a success costs one line in context.
+// Commands that change state (migrations, deploys, publishes) run as written.
 //
 // decide(event, opts) -> null (leave the command alone) or the hook output object.
 // Pure apart from the rule loader passed in opts.
@@ -271,6 +272,8 @@ export function classifySegment(seg, extra = null) {
   if (/(^|\/)run\.mjs$/.test(p) || /(^|\/)run\.mjs$/.test(a ?? '') || p === 'run-tool') return 'wrapped';
   if (asksForRecords(w) || isInteractive(w)) return 'read';
   if (extra && extra.test(seg.trim())) return 'exec';
+  // a migration or a deploy runs as written: all of its output is the record
+  if (stateChange(w)) return 'read';
   if (READ_PROGRAMS.has(p)) return 'read';
   if (p === 'git') return GIT_WRITE.has(a) && !gitListing(w) && !gitReports(w) ? 'exec' : 'read';
   // A runner of another program (`npx tsc`, `pnpm exec jest`, `uv run pytest`,
@@ -317,6 +320,91 @@ export function classifySegment(seg, extra = null) {
   }
   const rule = TOOL_RULES[p];
   return !rule || rule(w.slice(1), a, b) ? 'exec' : 'other';
+}
+
+// Commands that change state outside the working copy: a database, a cluster, a
+// registry, a running service. Their output is the only record of what was
+// done, so it is never cut down. Installs, builds, formatters and git writes
+// are not in this group.
+const STATE_WORDS = new Set(['migrate', 'migration', 'migrations', 'deploy', 'release', 'publish', 'seed', 'rollback', 'provision']);
+// `test:migrations`, `assembleRelease` and `migration:generate` only check,
+// build or write a file.
+const NOT_STATE_WORDS = new Set([
+  'test', 'tests', 'spec', 'e2e', 'lint', 'check', 'checks', 'typecheck', 'verify', 'validate', 'build', 'compile',
+  'bundle', 'assemble', 'package', 'generate', 'create', 'show', 'status', 'format', 'fmt',
+]);
+function isStateName(name) {
+  if (/(^|:)db:(push|reset)$/.test(name)) return true;
+  const parts = splitName(name);
+  return parts.some((x) => STATE_WORDS.has(x)) && !parts.some((x) => NOT_STATE_WORDS.has(x));
+}
+
+const STATE_VERBS = {
+  kubectl: new Set(['apply', 'delete', 'create', 'replace', 'patch', 'scale', 'set', 'rollout', 'drain', 'cordon', 'uncordon', 'label', 'annotate', 'run', 'expose', 'autoscale', 'taint']),
+  helm: new Set(['install', 'upgrade', 'rollback', 'uninstall', 'delete', 'push']),
+  terraform: new Set(['apply', 'destroy', 'import']),
+  tofu: new Set(['apply', 'destroy', 'import']),
+  pulumi: new Set(['up', 'destroy', 'import', 'refresh']),
+  alembic: new Set(['upgrade', 'downgrade', 'stamp']),
+  flyway: new Set(['migrate', 'clean', 'repair', 'undo', 'baseline']),
+  liquibase: new Set(['update', 'rollback']),
+  gem: new Set(['push']),
+  twine: new Set(['upload']),
+};
+const DEPLOY_CLIS = new Set(['vercel', 'netlify', 'fly', 'flyctl', 'wrangler', 'serverless', 'sls', 'cdk', 'sam', 'firebase', 'gcloud', 'heroku', 'railway']);
+const INTERPRETERS = /^(node|bash|sh|zsh|ruby|php|python(3(\.\d+)?)?|tsx|ts-node)$/;
+
+// w is programOf() of one segment, already unwrapped from npx, pnpm exec etc.
+function stateChange(w) {
+  const [p, a, b] = w;
+  if (!p) return false;
+  const base = p.slice(p.lastIndexOf('/') + 1);
+  const rest = w.slice(1);
+  if (base === 'kubectl' || base === 'helm') {
+    // flags may come first: `kubectl -n prod apply`, `helm --kube-context x upgrade`
+    const verbs = STATE_VERBS[base];
+    const i = rest.findIndex((x) => verbs.has(x));
+    return i >= 0 && !(rest[i] === 'rollout' && ['status', 'history'].includes(rest[i + 1]));
+  }
+  if (STATE_VERBS[base]) return rest.some((x) => STATE_VERBS[base].has(x));
+  if (base === 'ansible-playbook') return !rest.some((x) => x === '--check' || x === '--syntax-check' || x.startsWith('--list-'));
+  if (DEPLOY_CLIS.has(base)) {
+    if (base === 'vercel' && (!a || a.startsWith('--prod'))) return true;
+    return rest.some((x) => x === 'deploy' || x === 'publish' || x === 'destroy');
+  }
+  if (base === 'prisma') return (a === 'migrate' && ['deploy', 'dev', 'reset', 'resolve'].includes(b)) || (a === 'db' && ['push', 'seed', 'execute'].includes(b));
+  if (base === 'typeorm' || base === 'knex' || base === 'sequelize' || base === 'sequelize-cli' || base === 'rails') return rest.some(isStateName);
+  // `docker compose up` stays an ordinary executor: mostly a local stack
+  if (base === 'docker' || base === 'podman') return a === 'push' || (a === 'stack' && b === 'deploy') || (a === 'buildx' && rest.includes('--push'));
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(base)) {
+    const script = a === 'run' || a === 'run-script' ? scriptAfterRun(w) : a === 'workspace' ? w[3] : a;
+    return !!script && isStateName(script);
+  }
+  if (base === 'cargo' || base === 'poetry') return a === 'publish';
+  if (base === 'dotnet') return a === 'nuget' && b === 'push';
+  if (TASK_RUNNERS.has(p) || base === 'just') return taskTargets(w).some(isStateName);
+  if (INTERPRETERS.test(base)) {
+    if (w.includes('--test') || w.includes('-c') || w.includes('-e') || w.includes('-n')) return false;
+    const i = rest.findIndex((x) => !x.startsWith('-'));
+    if (i < 0) return false;
+    const file = rest[i].slice(rest[i].lastIndexOf('/') + 1);
+    if (file === 'manage.py') return rest[i + 1] === 'migrate';
+    return isStateName(file.replace(/\.[a-z]+$/, ''));
+  }
+  // `./deploy.sh`, `scripts/migrate`
+  return p.includes('/') && isStateName(base.replace(/\.[a-z]+$/, ''));
+}
+
+/** True when any part of the command changes state outside the working copy. */
+export function changesState(command) {
+  const one = (seg) => {
+    const w = programOf(seg);
+    if (asksForRecords(w)) return false;
+    const inner = delegated(w);
+    if (inner) return inner.length > 0 && one(inner.map(quoteWord).join(' '));
+    return stateChange(w);
+  };
+  return (splitSegments(command) ?? [{ text: command }]).some((s) => one(s.text));
 }
 
 // Words in a script, make target or build task name that mean pass/fail work.
