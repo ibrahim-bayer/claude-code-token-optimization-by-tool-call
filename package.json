@@ -1,6 +1,6 @@
 {
   "name": "claude-code-token-optimization-by-tool-call",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "Cut Claude Code and AI coding agent token usage: a Claude Code hook, MCP server and CLI that returns one line for passing tests and builds, and a deterministic error extract for failures.",
   "type": "module",
   "main": "./src/index.mjs",

@@ -384,6 +384,10 @@ node scripts/replay.mjs --show <id>   # print one record's extract
 
 The test fixtures in `test/fixtures/` are synthetic. A line `@@NOISE n template@@` expands to n generated lines (see `test/helpers.mjs`).
 
+## Changes in 0.4.7
+
+- **Warnings from `node --test` are counted.** Its TAP reporter, the default on Node 20 when output is piped, writes a test file's stderr as `# (node:1) DeprecationWarning: …`, which 0.4.6 did not recognise. The `dot` reporter drops these lines, so there is nothing to count there.
+
 ## Changes in 0.4.6
 
 From reader feedback and a replay of 100 real Bash calls. A green line now carries more: the 70 successful results grew from 17,330 to 18,678 characters (133,683 unfiltered). The 30 failed results are unchanged.

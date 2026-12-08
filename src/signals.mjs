@@ -76,8 +76,10 @@ export function signals(text) {
       s.retried += 1;
     } else if ((m = ESLINT.exec(l.trim())) || (m = ESLINT_UNIX.exec(l.trim()))) {
       s.warnings += Number(m[1]);
-    } else if (WARNING_LINE.some((re) => re.test(l))) {
-      s.warnings += 1;
+    } else {
+      // the TAP reporter writes a test file's stderr as `# (node:1) Warning: …`
+      const said = nodeSummary ? l.replace(/^# /, '') : l;
+      if (WARNING_LINE.some((re) => re.test(said))) s.warnings += 1;
     }
   }
   return s;
