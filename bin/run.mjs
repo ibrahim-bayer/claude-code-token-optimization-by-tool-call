@@ -6,7 +6,7 @@ import os from 'node:os';
 import { run, lastLog, DEFAULT_TIMEOUT_SEC } from '../src/exec.mjs';
 import { extract, DEFAULT_BUDGET, largeOutputThreshold } from '../src/extract.mjs';
 
-const USAGE = `usage: run [--raw] [--show-warning] [--explain-success] [--filtered] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
+const USAGE = `usage: run-tool [--raw] [--show-warning] [--explain-success] [--filtered] [--cwd DIR] [--timeout SEC] [--budget CHARS] [--large-output BYTES] -- <command string>
        run [options] -- <program> <arg>...
        run --last`;
 

@@ -1,6 +1,6 @@
 # run-tool — specification
 
-This is the contract the tool was built from: a coding agent (`claude -p`, non-interactive) implemented it, then the result was reviewed, tested on held-out data and fixed by hand (see README § Changes after independent review).
+This is the contract the tool was built from: a coding agent (`claude -p`, non-interactive) implemented it, then the result was reviewed, tested on held-out data and fixed by hand (see CHANGELOG.md § Changes after independent review).
 
 A command runner for coding agents that keeps command output out of the model's context.
 Success returns `0` (see § Success for the exceptions). Failure returns a deterministic extract of the error, never a model summary.

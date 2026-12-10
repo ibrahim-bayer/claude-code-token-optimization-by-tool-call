@@ -717,21 +717,97 @@ export function blockedByRules(pipelines, rules) {
  * executor (they read its output, nothing else) need no rule.
  */
 export function allowedByRules(pipelines, rules) {
-  if (blockedByRules(pipelines, rules)) return false;
+  return !blockedByRules(pipelines, rules) && firstUnallowedStage(pipelines, rules) === null;
+}
+
+/**
+ * Every stage of the plan that no allow rule covers, in order. `executor` marks
+ * the stage a wrapped pipeline starts with: the only kind a rule is suggested for.
+ */
+export function unallowedStages(pipelines, rules) {
   const allow = rules.allow.map(ruleMatcher).filter(Boolean);
-  return pipelines.every((p) =>
-    p.stages.every((stage, k) => {
-      const t = stage.trim();
-      if (!t) return true;
-      if (p.wrap && k > 0 && isSafeFilter(t)) return true;
-      return classifySegment(t) === 'cd' || allow.some((f) => f(t));
-    }),
-  );
+  const out = [];
+  for (const p of pipelines) {
+    for (let k = 0; k < p.stages.length; k++) {
+      const t = p.stages[k].trim();
+      if (!t) continue;
+      if (p.wrap && k > 0 && isSafeFilter(t)) continue;
+      if (classifySegment(t) === 'cd' || allow.some((f) => f(t))) continue;
+      out.push({ stage: t, executor: p.wrap && k === 0 });
+    }
+  }
+  return out;
+}
+
+/** The first stage of the plan that no allow rule covers, or null. */
+export function firstUnallowedStage(pipelines, rules) {
+  return unallowedStages(pipelines, rules)[0]?.stage ?? null;
+}
+
+/**
+ * The allow rule that would let the hook wrap this executor: `Bash(npm test:*)`,
+ * or null when that rule would not match the command as written (`timeout 60
+ * npm test`, `env CI=1 pnpm test`, `git -C dir commit`): the user must then
+ * write a rule that matches the command itself.
+ */
+export function suggestRule(stage) {
+  const raw = stage.replace(/\s2>&1$/, '');
+  const w = programOf(raw);
+  if (!w.length) return null;
+  const flag = w[1]?.startsWith('-');
+  let n = 1;
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(w[0]) && w[1] === 'run') n = 3;
+  else if (w[1] === '-m') n = 3; // python -m pytest
+  else if (!flag || ['node', 'deno', 'bun'].includes(w[0])) n = w[1] ? 2 : 1;
+  const rule = `Bash(${w.slice(0, n).join(' ')}:*)`;
+  const matches = ruleMatcher(rule);
+  return matches && matches(raw.trim()) ? rule : null;
+}
+
+// What a message may show of a command: the program and its subcommand
+// (`npm test`, `pnpm run build:libs`), never a flag, an argument, an env
+// assignment or a control character (`--token=…`, a URL with a password).
+const PLAIN_WORD = /^[A-Za-z0-9_.:@+\/-]+$/;
+function programText(stage) {
+  const w = programOf(stage.replace(/\s2>&1$/, ''));
+  const shown = [];
+  const max = ['npm', 'pnpm', 'yarn', 'bun'].includes(w[0]) && w[1] === 'run' ? 3 : 2;
+  for (const x of w) {
+    if (shown.length >= max || !PLAIN_WORD.test(x) || (shown.length && x.startsWith('-'))) break;
+    shown.push(x);
+  }
+  return shown.join(' ').slice(0, 60) || 'a command';
+}
+
+// A skip looks the same as a hook that is not installed, so the first skip of a
+// session, caused only by a missing allow rule, says so. A rule is suggested for
+// a wrapped executor only: advising `Bash(rm:*)` or `Bash(python:*)` would
+// approve that program everywhere. A command an ask or deny rule matches is the
+// user's own choice: no message.
+function skipHint(pipelines, rules, event, hint) {
+  const id = event.session_id;
+  if (!hint || !id || blockedByRules(pipelines, rules) || hint.seen(id)) return null;
+  const missing = unallowedStages(pipelines, rules);
+  if (!missing.length) return null;
+  if (hint.mark(id) === false) return null;
+  const exec = missing.find((m) => m.executor);
+  let text;
+  if (exec) {
+    const rule = suggestRule(exec.stage);
+    text = `\`${programText(exec.stage)}\` was not wrapped, because no Bash allow rule covers it. ${
+      rule ? `Add ${rule} to permissions.allow in your Claude Code settings.` : 'Add an allow rule that matches the command as written.'
+    }`;
+  } else {
+    text = `the command was not wrapped, because no Bash allow rule covers \`${programText(missing[0].stage)}\`, a part of it. Wrapping needs an allow rule for every part.`;
+  }
+  return { systemMessage: `run-tool: ${text} Shown once per session.` };
 }
 
 /**
  * @param event  the PreToolUse hook input
- * @param opts   { runPath, env, rules }  rules: { allow, ask, deny } or a loader
+ * @param opts   { runPath, env, rules, hint }  rules: { allow, ask, deny } or a loader;
+ *               hint: { seen(sessionId), mark(sessionId) -> false when it could not record it }, to say
+ *               once per session why a command was left unwrapped (without it the hook never says anything then)
  */
 export function decide(event, opts = {}) {
   const env = opts.env ?? process.env;
@@ -761,7 +837,7 @@ export function decide(event, opts = {}) {
     if (blockedByRules(p, rules)) return null;
     decision = undefined;
   } else {
-    if (!allowedByRules(p, rules)) return null;
+    if (!allowedByRules(p, rules)) return skipHint(p, rules, event, opts.hint);
     decision = 'allow';
   }
 
